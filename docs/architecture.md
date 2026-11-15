@@ -91,12 +91,12 @@ The MVP starts with one worker per available CPU core, capped by configuration. 
 
 ### Input and Output Paths
 
-- Each connection has a bounded inbound command queue.
+- Each room has a bounded inbound command queue. Connections queue commands without waiting for a tick.
 - Each connection has a bounded outbound snapshot queue.
 - The room reads queued inputs at the start of a tick.
 - Snapshot generation creates one encoded message per player based on that player's acknowledged tick and view.
-- If the outbound queue is full, the oldest snapshot is dropped. Ticks never wait on a network client.
-- Metrics record dropped snapshots and queue depth per connection.
+- If the outbound queue is full, the current snapshot is dropped, the client is marked for keyframe recovery, and ticks never wait on a network client.
+- Metrics record dropped snapshots and aggregate outbound queue depth; per-connection labels can be added later.
 
 ### Tick Order (Cell)
 

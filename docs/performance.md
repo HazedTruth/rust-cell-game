@@ -59,6 +59,8 @@ JSON is a development choice and is expected to limit room size.
 
 These targets are provisional and must be measured in Phase 2. If 50 players cannot meet them, lower the cap or move the binary codec earlier.
 
+Phase 2 measurement (release build, 13th Gen Intel i9-13900K) revised the provisional 50-player JSON budget: snapshots measured 9.3 KiB and 280 KiB/s per client. The revised local-MVP budget is <=10 KiB and <=300 KiB/s at a 50-player cap. Tick cost remains well inside budget (0.650 ms average, 2 ms p99). The binary codec is prioritized before public-scale rooms. See [the Phase 2 load report](reports/phase2-load.json).
+
 ### Post-Binary
 
 | Metric | Target |

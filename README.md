@@ -41,6 +41,32 @@ cargo run -p xtask -- bench-sim
 cargo run -p swarm -- smoke
 ```
 
+## Server
+
+```bash
+cargo run -p server
+```
+
+The server binds to `127.0.0.1:3000` by default. Override it with environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CELLGAME_BIND` | `127.0.0.1:3000` | HTTP/WebSocket listen address |
+| `CELLGAME_WORKERS` | available CPUs, capped at 8 | Room worker threads |
+| `CELLGAME_MAX_ROOMS` | `32` | Maximum live rooms |
+
+Endpoints:
+
+- `GET /health` returns `ok`.
+- `GET /metrics` returns Prometheus text metrics.
+- `GET /ws` upgrades to the JSON WebSocket protocol.
+
+The Phase 2 load report is generated with:
+
+```bash
+cargo run --release -p server --example load_report
+```
+
 ## Browser Build
 
 ```bash

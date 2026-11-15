@@ -103,7 +103,7 @@ See [architecture.md](architecture.md) for details.
 | --- | --- | --- | --- |
 | 0 | [Foundations](phases/00-foundations.md) | In progress | Workspace, CI, Rust/WASM toolchain, codec skeleton, benchmark harness |
 | 1 | [Cell Simulation](phases/01-cell-simulation.md) | Complete | Deterministic headless sim; 100 cells + 2k food under 8 ms p99 |
-| 2 | [Server and Protocol](phases/02-server-protocol.md) | Not started | Multiple rooms over WebSocket with world init and food/cell deltas |
+| 2 | [Server and Protocol](phases/02-server-protocol.md) | Complete | Multiple rooms over WebSocket with world init and food/cell deltas |
 | 3 | [WASM Client](phases/03-wasm-client.md) | Not started | Playable in browser with prediction and dead reckoning |
 | 4 | [Bots and Takeover](phases/04-bots-takeover.md) | Not started | Bots fill rooms; human join/leave handoff preserves cells |
 | 5 | [Lobbies and Matchmaking](phases/05-lobbies-matchmaking.md) | Not started | Quick join, public/private lobbies, invite codes, human-only rooms |

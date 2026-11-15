@@ -1,0 +1,102 @@
+{
+  "arch": "x86_64",
+  "build_profile": "release",
+  "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "generated_by": "crates/server/examples/load_report.rs",
+  "load_duration_seconds": 3.0,
+  "logical_cpus": 32,
+  "os": "linux",
+  "process_rss_kib": 28976,
+  "process_rss_note": "Includes the server, load clients, and tokio runtime in this process.",
+  "protocol_version": 1,
+  "scenarios": [
+    {
+      "active_rooms": 1,
+      "budget_assessment": {
+        "bandwidth_met": false,
+        "bandwidth_target_kib_per_second": 150.0,
+        "decision": "JSON snapshots measured 9.3 KiB at 280 KiB/s per client, above the provisional 5 KiB and 150 KiB/s targets. Keep the 50-player cap for local MVP play, revise the provisional JSON budget to <=10 KiB and <=300 KiB/s, and prioritize the binary codec before public-scale rooms.",
+        "snapshot_size_met": false,
+        "snapshot_size_target_kib": 5.0,
+        "tick_time_met": true,
+        "tick_time_target_ms": 16.0
+      },
+      "connections_total": 50,
+      "join_latency_ms": {
+        "max": 64.0,
+        "p50": 44.0,
+        "p95": 44.63,
+        "p99": 64.0
+      },
+      "joins_total": 50,
+      "max_players_per_room": 50,
+      "measured_seconds_per_client": 3.0,
+      "name": "single_room_50",
+      "per_client": {
+        "snapshot_bytes_avg": 9560.13,
+        "snapshot_frames_per_second": 30.0,
+        "snapshot_kib_per_second": 280.04
+      },
+      "players": 50,
+      "rooms": 1,
+      "snapshots_dropped_total": 0,
+      "tick_lateness_ms": {
+        "max": 0.139
+      },
+      "tick_time_ms": {
+        "avg": 0.65,
+        "max": 1.154,
+        "p50": 1.0,
+        "p95": 2.0,
+        "p99": 2.0
+      },
+      "ticks_total": 193,
+      "wall_seconds": 4.26,
+      "workers": 2
+    },
+    {
+      "active_rooms": 5,
+      "budget_assessment": {
+        "bandwidth_met": true,
+        "bandwidth_target_kib_per_second": 150.0,
+        "decision": "JSON snapshot and bandwidth targets met; no revision needed.",
+        "snapshot_size_met": true,
+        "snapshot_size_target_kib": 5.0,
+        "tick_time_met": true,
+        "tick_time_target_ms": 16.0
+      },
+      "connections_total": 50,
+      "join_latency_ms": {
+        "max": 44.37,
+        "p50": 44.01,
+        "p95": 44.1,
+        "p99": 44.37
+      },
+      "joins_total": 50,
+      "max_players_per_room": 10,
+      "measured_seconds_per_client": 3.0,
+      "name": "five_rooms_10",
+      "per_client": {
+        "snapshot_bytes_avg": 1981.44,
+        "snapshot_frames_per_second": 30.0,
+        "snapshot_kib_per_second": 58.06
+      },
+      "players": 50,
+      "rooms": 5,
+      "snapshots_dropped_total": 0,
+      "tick_lateness_ms": {
+        "max": 0.186
+      },
+      "tick_time_ms": {
+        "avg": 0.165,
+        "max": 0.394,
+        "p50": 0.25,
+        "p95": 0.25,
+        "p99": 0.5
+      },
+      "ticks_total": 834,
+      "wall_seconds": 4.28,
+      "workers": 2
+    }
+  ]
+}

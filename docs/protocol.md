@@ -273,7 +273,7 @@ The MVP does not implement per-client delta compression for cells. Cells are few
 
 ### Keyframes
 
-- A full `WorldInit` keyframe is sent periodically, for example every 30 seconds, on reconnect, or when the server detects a client state mismatch.
+- A full `WorldInit` keyframe is sent every 30 seconds and whenever the server detects outbound backpressure or pending food deltas exceeding the bounded history.
 - The interval is a configuration value and is validated by tests.
 
 ### Ordering and Loss
@@ -286,12 +286,12 @@ Phase 2 must choose and document one of these food-delta retention policies:
 2. Send food deltas relative to the last snapshot actually queued, and force a keyframe if the queue overflows.
 3. Make food deltas absolute within an AOI chunk set, which can be repeated safely.
 
-The simplest MVP policy is to force a keyframe when a client falls too far behind.
+Phase 2 uses policy 2: food deltas are tracked per client until the next snapshot is queued. A full client queue sets a keyframe flag; the next available queue slot receives a `WorldInit`, which resynchronizes all world state. Deltas are capped per client and trigger the same recovery path.
 
 ## Input and Reconciliation
 
 - The client sends `Input { seq, move_dir }`.
-- The server applies inputs in order and records the highest processed sequence per slot.
+- The server ignores stale sequences, keeps the latest direction per slot for the next tick, and records the highest accepted sequence per slot.
 - Snapshots include `acked_input_seq` for the receiving player.
 - The client keeps unacknowledged inputs, resets the local cell to the server state, and replays unacknowledged inputs.
 - Inputs received after respawn may reference the previous cell; the server ignores inputs for dead or replaced cells.
@@ -348,6 +348,7 @@ Initial limits, configurable:
 | WebSocket message size | 64 KiB for client messages |
 | Name length | 1-24 visible characters |
 | Color | RGB, validated range |
+| Total client message rate | 180 messages/second per connection |
 | Input rate | 60 messages/second per connection, burst allowance |
 | Ping rate | 1 per second |
 | Lobby list rate | 1 per second |
