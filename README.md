@@ -37,6 +37,7 @@ cargo test --workspace
 cargo run -p server
 cargo run -p client
 cargo bench -p cell
+cargo run -p xtask -- bench-sim
 cargo run -p swarm -- smoke
 ```
 

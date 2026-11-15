@@ -11,6 +11,7 @@ const CLIENT_LIB: &str = "cellgame_client";
 fn main() -> ExitCode {
     match env::args().nth(1).as_deref() {
         Some("wasm-build") => finish(wasm_build()),
+        Some("bench-sim") => finish(bench_sim()),
         Some("help" | "--help" | "-h") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -96,6 +97,13 @@ fn wasm_build() -> Result<(), String> {
     Ok(())
 }
 
+fn bench_sim() -> Result<(), String> {
+    run(
+        Path::new("cargo"),
+        &["run", "--release", "-p", "cell", "--example", "sim_bench"],
+    )
+}
+
 fn run(program: &Path, args: &[&str]) -> Result<(), String> {
     let status = Command::new(program)
         .args(args)
@@ -135,4 +143,5 @@ fn print_help() {
     println!();
     println!("Commands:");
     println!("  wasm-build  Build the client for the browser into dist/");
+    println!("  bench-sim   Run the 100-cell/2,000-food simulation benchmark");
 }

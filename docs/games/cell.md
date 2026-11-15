@@ -98,31 +98,34 @@ Mass must be bounded by a configurable maximum to prevent overflow and pathologi
 
 - The world maintains the target food count.
 - Eaten food is replenished using the seeded RNG.
-- Replenishment may be immediate or spread across ticks to avoid spikes; the choice is a Phase 1 benchmark decision.
-- New food positions should avoid spawning directly inside a cell where practical, but this is not a correctness requirement for the MVP.
+- Replenishment is spread across ticks with a cap of 64 new food entities per tick to avoid spikes.
+- New food positions attempt to avoid existing cells, then fall back to a random in-bounds position.
 
 ## Tick Order
 
 The authoritative tick follows this order:
 
-1. Apply queued human inputs.
-2. Update bot decisions at their configured think rate.
-3. Move cells and clamp to bounds.
-4. Resolve food consumption.
-5. Resolve cell-vs-cell consumption in deterministic order.
-6. Apply deaths and update respawn timers.
-7. Replenish food.
-8. Update leaderboard at 1 Hz.
-9. Build snapshots and metrics.
+1. Increment the integer tick and apply queued inputs. Humans and bots use the same per-slot input map.
+2. Move cells at their mass-dependent speed and clamp them to the world, accounting for cell radius.
+3. Resolve food consumption.
+4. Resolve cell-vs-cell consumption in deterministic order.
+5. Apply deaths and set respawn availability.
+6. Replenish food, up to 64 entities per tick.
+7. Refresh the leaderboard at 1 Hz or immediately after a death.
+8. Build snapshots and metrics outside the simulation tick.
 
-Deterministic ordering matters when two cells could eat each other in the same tick. Candidate rules:
+Final deterministic rules:
 
-- Resolve larger mass first.
-- Break ties by stable entity ID.
-- A cell may eat at most one cell per tick.
-- A dead cell cannot eat in the same tick it dies.
+- Entity and slot IDs are stable monotonic IDs and are never reused. This prevents stale-ID aliasing without recycling generations.
+- Cells consume nearby food in stable cell-ID order; each food is consumed by at most one cell.
+- Eaters are ordered by mass descending, then stable cell ID.
+- Each eater considers edible targets by stable cell ID and eats at most one cell per tick.
+- A cell marked eaten earlier in the tick cannot eat later in the same tick.
+- When several cells can eat each other, the largest cell acts first and an eater that is still alive may later be eaten by another cell.
+- Leaderboard ties are broken by stable slot ID.
+- Food replenishment is capped per tick so a large removal spike does not create an unbounded tick spike.
 
-The implementation must document the final rule and test it.
+These rules are covered by unit tests in `crates/cell`.
 
 ## Bots
 
