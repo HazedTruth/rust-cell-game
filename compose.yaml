@@ -1,0 +1,19 @@
+# Phase 0 placeholder. Phase 7 replaces these services with real images.
+services:
+  client:
+    image: nginx:1.27-alpine
+    profiles: ["stub"]
+    ports:
+      - "8080:80"
+    volumes:
+      - ./dist:/usr/share/nginx/html:ro
+
+  server:
+    image: alpine:3.20
+    profiles: ["stub"]
+    command: ["sh", "-c", "echo 'server placeholder: implemented in Phase 2'"]
+
+  swarm:
+    image: alpine:3.20
+    profiles: ["stub"]
+    command: ["sh", "-c", "echo 'swarm placeholder: implemented in Phase 6'"]
