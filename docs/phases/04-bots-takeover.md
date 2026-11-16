@@ -1,6 +1,6 @@
 # Phase 4: Bots and Takeover
 
-- Status: Not started
+- Status: Complete
 - Depends on: Phase 3
 - Unblocks: Phase 5, Phase 6
 
@@ -37,52 +37,52 @@ Keep rooms populated with bots and support seamless control handoff between huma
 
 ## Tasks
 
-- [ ] Implement a bot perception view from the simulation.
-- [ ] Implement bot decision logic:
+- [x] Implement a bot perception view from the simulation.
+- [x] Implement bot decision logic:
   - detect threats
   - choose food, prey, or flee target
   - handle world edges
   - wander fallback
-- [ ] Implement a bot think rate lower than the tick rate.
-- [ ] Implement difficulty presets:
+- [x] Implement a bot think rate lower than the tick rate.
+- [x] Implement difficulty presets:
   - reaction delay
   - decision noise
   - aggression
   - flee threshold
   - optional input error
-- [ ] Implement bot inputs through the same input interface as humans.
-- [ ] Implement room fill policy:
+- [x] Implement bot inputs through the same input interface as humans.
+- [x] Implement room fill policy:
   - target population
   - maximum bots
   - fill delay
   - no bots in human-only rooms
-- [ ] Implement the slot/controller model:
+- [x] Implement the slot/controller model:
   - human controller with connection and last input
   - bot controller with brain
   - cell ownership
-- [ ] Implement human join replacing a bot:
+- [x] Implement human join replacing a bot:
   - preserve cell state
   - transfer control atomically at a tick boundary
   - send welcome/world state
-- [ ] Implement human disconnect:
+- [x] Implement human disconnect:
   - enter grace period
   - keep the cell alive or safe according to policy
   - switch to bot control when grace expires
-- [ ] Implement reconnect token validation and resumption.
-- [ ] Prevent stale human inputs from a previous controller.
-- [ ] Implement takeover metrics and logs.
-- [ ] Implement human-only behavior:
+- [x] Implement reconnect token validation and resumption.
+- [x] Prevent stale human inputs from a previous controller.
+- [x] Implement takeover metrics and logs.
+- [x] Implement human-only behavior:
   - no bot fill
   - no bot takeover
   - slot release or reservation policy
-- [ ] Write tests:
+- [x] Write tests:
   - join into a bot slot
   - disconnect -> grace -> bot takeover
   - reconnect during grace
   - reconnect after grace
   - human-only room never creates a bot
   - input from an old controller is ignored
-- [ ] Run a long test with repeated joins/leaves and check for leaks.
+- [x] Run a long test with repeated joins/leaves and check for leaks.
 
 ## Acceptance Criteria
 
@@ -116,3 +116,25 @@ Keep rooms populated with bots and support seamless control handoff between huma
 - [Cell Game](../games/cell.md)
 - [Protocol](../protocol.md)
 - [Testing](../testing.md)
+
+## Implementation Notes
+
+- `bot` exposes `BotView`/`perceive`, `Difficulty` presets, and `BotBrain` with
+  reaction delay and a 5 Hz think rate. Inputs flow through `SlotInputs`, the
+  same interface humans use.
+- Rooms own `SlotController { control: Human | Bot, reconnect_token,
+  token_expires_at }`. Joining takes over the lowest bot-controlled slot and
+  updates the slot identity while preserving the cell. Disconnects start a
+  grace period; grace expiry converts the slot to a bot, and reconnect tokens
+  remain valid for `reconnect_token_ttl` afterwards.
+- `RoomOptions::human_only` suppresses bot fill and takeover; expired grace
+  slots are released instead of becoming bots.
+- Quick join retries candidate rooms before creating a new one, and reconnect
+  requests are routed back to the room that issued the token.
+- Metrics: `cellgame_active_bots`, `cellgame_takeover_total`,
+  `cellgame_reconnect_total`; takeover and grace transitions also emit debug
+  logs.
+- Tests: room unit tests cover takeover, grace, reconnect during/after grace,
+  stale inputs, human-only behavior, and a 100-cycle join/leave leak check;
+  WebSocket integration tests cover bot takeover, reconnect, and invalid
+  tokens.

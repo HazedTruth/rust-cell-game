@@ -20,6 +20,7 @@ struct Client {
     player_id: PlayerId,
     room_id: RoomId,
     slot_id: SlotId,
+    reconnect_token: Option<String>,
     cells: BTreeMap<SlotId, protocol::CellState>,
     food: BTreeMap<FoodId, FoodState>,
     known_removed: BTreeSet<FoodId>,
@@ -81,13 +82,29 @@ async fn hello(ws: &mut Ws, name: &str, protocol_version: u16) {
 }
 
 async fn join(server: &ServerHandle, name: &str) -> Client {
+    join_request(server, name, JoinRequest::QuickJoin).await
+}
+
+async fn join_reconnect(server: &ServerHandle, name: &str, token: &str) -> Client {
+    join_request(
+        server,
+        name,
+        JoinRequest::Reconnect {
+            token: token.to_owned(),
+        },
+    )
+    .await
+}
+
+async fn join_request(server: &ServerHandle, name: &str, request: JoinRequest) -> Client {
     let mut ws = connect(server).await;
     hello(&mut ws, name, protocol::PROTOCOL_VERSION).await;
-    send(&mut ws, &ClientMessage::Join(JoinRequest::QuickJoin)).await;
+    send(&mut ws, &ClientMessage::Join(request)).await;
 
     let mut player_id = None;
     let mut room_id = None;
     let mut slot_id = None;
+    let mut reconnect_token = None;
 
     let (cells, food) = loop {
         match receive(&mut ws).await {
@@ -95,6 +112,7 @@ async fn join(server: &ServerHandle, name: &str) -> Client {
                 player_id: id,
                 room_id: room,
                 slot_id: slot,
+                reconnect_token: token,
                 protocol_version,
                 ..
             } => {
@@ -102,6 +120,7 @@ async fn join(server: &ServerHandle, name: &str) -> Client {
                 player_id = Some(id);
                 room_id = Some(room);
                 slot_id = Some(slot);
+                reconnect_token = token;
             }
             ServerMessage::WorldInit {
                 cells: world_cells,
@@ -128,6 +147,7 @@ async fn join(server: &ServerHandle, name: &str) -> Client {
         player_id: player_id.expect("welcome player"),
         room_id: room_id.expect("welcome room"),
         slot_id: slot_id.expect("welcome slot"),
+        reconnect_token,
         cells,
         food,
         known_removed: BTreeSet::new(),
@@ -393,5 +413,120 @@ async fn health_and_metrics_endpoints_report_room_state() {
     assert!(metrics.contains("cellgame_ticks_total"));
 
     drop(client);
+    server.shutdown().await;
+}
+
+async fn wait_for_metrics(server: &ServerHandle, needle: &str) {
+    let addr = server.local_addr();
+    for _ in 0..150 {
+        let metrics = http_get(addr, "/metrics").await;
+        if metrics.contains(needle) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("metrics never contained {needle}");
+}
+
+#[tokio::test]
+async fn human_join_takes_over_an_existing_bot_cell() {
+    let mut config = test_config();
+    config.bot_fill_target = 2;
+    config.bot_fill_delay = Duration::from_millis(20);
+    let server = start_server(config).await;
+
+    let mut first = join(&server, "first").await;
+    let bot_slot = loop {
+        let snapshot = receive(&mut first.ws).await;
+        if matches!(snapshot, ServerMessage::Snapshot { .. }) {
+            first.apply_snapshot(&snapshot);
+        }
+        if let Some(slot) = first
+            .cells
+            .keys()
+            .copied()
+            .find(|slot| *slot != first.slot_id)
+        {
+            break slot;
+        }
+    };
+
+    let second = join(&server, "second").await;
+    assert_eq!(second.room_id, first.room_id);
+    assert_eq!(second.slot_id, bot_slot);
+    assert_ne!(second.player_id, first.player_id);
+
+    wait_for_metrics(&server, "cellgame_takeover_total 1").await;
+    wait_for_metrics(&server, "cellgame_active_bots 0").await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn reconnect_during_grace_resumes_the_same_slot() {
+    let mut config = test_config();
+    config.bot_fill_target = 0;
+    config.disconnect_grace = Duration::from_secs(1);
+    config.reconnect_token_ttl = Duration::from_secs(3);
+    let server = start_server(config).await;
+
+    let first = join(&server, "first").await;
+    let slot_id = first.slot_id;
+    let room_id = first.room_id;
+    let token = first.reconnect_token.clone().expect("token issued");
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let resumed = join_reconnect(&server, "first", &token).await;
+    assert_eq!(resumed.slot_id, slot_id);
+    assert_eq!(resumed.room_id, room_id);
+    wait_for_metrics(&server, "cellgame_reconnect_total 1").await;
+    wait_for_metrics(&server, "cellgame_active_bots 0").await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn late_reconnect_takes_back_a_bot_controlled_slot() {
+    let mut config = test_config();
+    config.bot_fill_target = 0;
+    config.disconnect_grace = Duration::from_millis(100);
+    config.reconnect_token_ttl = Duration::from_secs(3);
+    let server = start_server(config).await;
+
+    let first = join(&server, "first").await;
+    let slot_id = first.slot_id;
+    let token = first.reconnect_token.clone().expect("token issued");
+    drop(first);
+
+    wait_for_metrics(&server, "cellgame_active_bots 1").await;
+    let resumed = join_reconnect(&server, "first", &token).await;
+
+    assert_eq!(resumed.slot_id, slot_id);
+    wait_for_metrics(&server, "cellgame_active_bots 0").await;
+    wait_for_metrics(&server, "cellgame_reconnect_total 1").await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_reconnect_token_is_rejected() {
+    let server = start_server(test_config()).await;
+    let mut ws = connect(&server).await;
+    hello(&mut ws, "intruder", protocol::PROTOCOL_VERSION).await;
+    send(
+        &mut ws,
+        &ClientMessage::Join(JoinRequest::Reconnect {
+            token: "not-a-real-token".to_owned(),
+        }),
+    )
+    .await;
+
+    let error = receive(&mut ws).await;
+    assert!(matches!(
+        error,
+        ServerMessage::Error {
+            code: ErrorCode::NotInRoom,
+            ..
+        }
+    ));
+
     server.shutdown().await;
 }

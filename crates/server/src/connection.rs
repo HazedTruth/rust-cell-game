@@ -131,7 +131,7 @@ pub async fn handle_socket(socket: WebSocket, manager: Arc<RoomManager>, metrics
     }
 
     if let Some(active) = session.take() {
-        active.room.send(RoomCommand::RemovePlayer {
+        active.room.send(RoomCommand::DisconnectPlayer {
             player_id: active.player_id,
         });
         manager.release_player(active.room.room_id(), active.player_id);
@@ -298,8 +298,25 @@ async fn run_handshake(
         return None;
     }
 
-    match join {
-        ClientMessage::Join(JoinRequest::QuickJoin) => {}
+    let (player_id, join_result) = match join {
+        ClientMessage::Join(JoinRequest::QuickJoin) => {
+            let player_id = manager.next_player_id();
+            (
+                player_id,
+                manager
+                    .quick_join(player_id, name, color, None, outbound.clone())
+                    .await,
+            )
+        }
+        ClientMessage::Join(JoinRequest::Reconnect { token }) => {
+            let player_id = manager.next_player_id();
+            (
+                player_id,
+                manager
+                    .quick_join(player_id, name, color, Some(token), outbound.clone())
+                    .await,
+            )
+        }
         ClientMessage::Join(JoinRequest::LobbyByCode { .. }) => {
             send_error(
                 outbound,
@@ -315,18 +332,14 @@ async fn run_handshake(
                 outbound,
                 metrics,
                 ErrorCode::InvalidMessage,
-                "second message must be Join(QuickJoin)",
+                "second message must be Join",
             )
             .await;
             return None;
         }
-    }
+    };
 
-    let player_id = manager.next_player_id();
-    match manager
-        .quick_join(player_id, name, color, outbound.clone())
-        .await
-    {
+    match join_result {
         Ok(room) => Some(Session { room, player_id }),
         Err(failure) => {
             send_error(outbound, metrics, failure.code(), &failure_message(failure)).await;
@@ -399,7 +412,7 @@ async fn run_connection(
                 });
             }
             ClientMessage::Leave => {
-                session.room.send(RoomCommand::RemovePlayer {
+                session.room.send(RoomCommand::DisconnectPlayer {
                     player_id: session.player_id,
                 });
                 manager.release_player(session.room.room_id(), session.player_id);
@@ -478,6 +491,7 @@ fn failure_message(failure: JoinFailure) -> String {
     match failure {
         JoinFailure::RoomFull => "all rooms are full".to_owned(),
         JoinFailure::Internal => "server could not allocate a room".to_owned(),
+        JoinFailure::ReconnectInvalid => "reconnect token is invalid or expired".to_owned(),
     }
 }
 

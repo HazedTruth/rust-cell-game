@@ -35,6 +35,9 @@ pub struct Metrics {
     outbound_messages_total: AtomicU64,
     outbound_bytes_total: AtomicU64,
     outbound_queue_depth: AtomicU64,
+    active_bots: AtomicU64,
+    takeover_total: AtomicU64,
+    reconnect_total: AtomicU64,
     tick_buckets: [AtomicU64; TICK_BUCKET_BOUNDS_NS.len()],
 }
 
@@ -121,6 +124,26 @@ impl Metrics {
         }
     }
 
+    /// Adjusts active bot count.
+    pub fn add_bots(&self, count: u64) {
+        self.active_bots.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Adjusts active bot count.
+    pub fn sub_bots(&self, count: u64) {
+        self.active_bots.fetch_sub(count, Ordering::Relaxed);
+    }
+
+    /// Records a human/bot control takeover.
+    pub fn record_takeover(&self) {
+        self.takeover_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a successful reconnect.
+    pub fn record_reconnect(&self) {
+        self.reconnect_total.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Renders the Prometheus text exposition.
     #[must_use]
     pub fn render(&self) -> String {
@@ -140,6 +163,11 @@ impl Metrics {
                 "cellgame_outbound_queue_depth",
                 "Encoded messages waiting in connection queues",
                 self.outbound_queue_depth.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_active_bots",
+                "Active bot-controlled slots",
+                self.active_bots.load(Ordering::Relaxed),
             ),
         ];
         for (name, help, value) in gauges {
@@ -238,6 +266,16 @@ impl Metrics {
                 "cellgame_outbound_bytes_total",
                 "Encoded outbound bytes",
                 self.outbound_bytes_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_takeover_total",
+                "Controller takeover events",
+                self.takeover_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_reconnect_total",
+                "Successful reconnects",
+                self.reconnect_total.load(Ordering::Relaxed),
             ),
         ];
         for (name, help, value) in counters {

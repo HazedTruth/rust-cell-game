@@ -441,6 +441,32 @@ impl World {
         Some(slot_id)
     }
 
+    /// Updates a slot's display identity and all of its live cells.
+    ///
+    /// Used when a human takes over a bot-controlled slot so the cell keeps its
+    /// state but the leaderboard and renders show the human's identity.
+    pub fn set_slot_identity(
+        &mut self,
+        slot_id: SlotId,
+        name: impl Into<String>,
+        color: Color,
+    ) -> bool {
+        let name = name.into();
+        let Some(slot) = self.slots.get_mut(&slot_id) else {
+            return false;
+        };
+        slot.name = name.clone();
+        slot.color = color;
+        if let SlotState::Alive { cell_id } = slot.state {
+            if let Some(cell) = self.cells.get_mut(&cell_id) {
+                cell.name = name;
+                cell.color = color;
+            }
+        }
+        self.rebuild_leaderboard();
+        true
+    }
+
     /// Removes a slot and its live cell.
     pub fn remove_player(&mut self, slot_id: SlotId) -> bool {
         let Some(slot) = self.slots.remove(&slot_id) else {

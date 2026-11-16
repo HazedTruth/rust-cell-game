@@ -3793,10 +3793,12 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bot",
  "cell",
  "crossbeam-channel",
  "futures-util",
  "protocol",
+ "rand 0.8.8",
  "serde_json",
  "tokio",
  "tokio-tungstenite",

@@ -38,6 +38,14 @@ pub struct ServerConfig {
     pub max_client_messages_per_second: u32,
     /// Maximum client heartbeat messages per second.
     pub max_pings_per_second: u32,
+    /// Target population for public bot-filled rooms.
+    pub bot_fill_target: usize,
+    /// Delay before adding bots to a new or underfilled room.
+    pub bot_fill_delay: Duration,
+    /// Grace period before a disconnected human slot becomes bot-controlled.
+    pub disconnect_grace: Duration,
+    /// How long reconnect tokens remain valid after grace.
+    pub reconnect_token_ttl: Duration,
 }
 
 impl Default for ServerConfig {
@@ -63,6 +71,10 @@ impl Default for ServerConfig {
             max_inputs_per_second: 60,
             max_client_messages_per_second: 180,
             max_pings_per_second: 1,
+            bot_fill_target: 8,
+            bot_fill_delay: Duration::from_secs(2),
+            disconnect_grace: Duration::from_secs(30),
+            reconnect_token_ttl: Duration::from_secs(120),
         }
     }
 }
@@ -99,6 +111,9 @@ impl ServerConfig {
             || self.heartbeat_timeout.is_zero()
             || self.idle_timeout.is_zero()
             || self.keyframe_interval.is_zero()
+            || self.bot_fill_delay.is_zero()
+            || self.disconnect_grace.is_zero()
+            || self.reconnect_token_ttl.is_zero()
         {
             return Err("timeouts must be positive".to_owned());
         }
@@ -127,6 +142,10 @@ impl ServerConfig {
             heartbeat_timeout: Duration::from_secs(5),
             outbound_queue_capacity: 16,
             inbound_queue_capacity: 256,
+            bot_fill_target: 0,
+            bot_fill_delay: Duration::from_millis(100),
+            disconnect_grace: Duration::from_secs(2),
+            reconnect_token_ttl: Duration::from_secs(10),
             ..Self::default()
         }
     }

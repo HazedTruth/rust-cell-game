@@ -402,6 +402,11 @@ pub enum WorldEvent {
 pub enum JoinRequest {
     /// Join the best available room.
     QuickJoin,
+    /// Reconnect to an existing slot during grace.
+    Reconnect {
+        /// Opaque reconnect token.
+        token: String,
+    },
     /// Join a lobby by invite code.
     LobbyByCode {
         /// Invite code.

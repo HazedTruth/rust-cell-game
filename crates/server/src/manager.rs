@@ -14,13 +14,15 @@ use crate::metrics::Metrics;
 use crate::pool::{WorkerJob, WorkerPool};
 use crate::room::{self, JoinError, Outbound, Room, RoomCommand};
 
-/// Error returned when quick join cannot allocate a room.
+/// Error returned when quick join or reconnect cannot be completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinFailure {
     /// Every room and the room limit are full.
     RoomFull,
     /// The server is shutting down or misconfigured.
     Internal,
+    /// Reconnect token was invalid or expired.
+    ReconnectInvalid,
 }
 
 impl JoinFailure {
@@ -30,6 +32,7 @@ impl JoinFailure {
         match self {
             Self::RoomFull => ErrorCode::RoomFull,
             Self::Internal => ErrorCode::Internal,
+            Self::ReconnectInvalid => ErrorCode::NotInRoom,
         }
     }
 }
@@ -39,6 +42,7 @@ impl fmt::Display for JoinFailure {
         match self {
             Self::RoomFull => formatter.write_str("all rooms are full"),
             Self::Internal => formatter.write_str("server cannot allocate a room"),
+            Self::ReconnectInvalid => formatter.write_str("reconnect token is invalid or expired"),
         }
     }
 }
@@ -86,7 +90,7 @@ impl RoomSession {
     }
 }
 
-/// Owns room metadata and routes quick joins.
+/// Owns room metadata and routes quick joins and reconnects.
 pub struct RoomManager {
     config: Arc<ServerConfig>,
     metrics: Arc<Metrics>,
@@ -132,80 +136,86 @@ impl RoomManager {
         &self.metrics
     }
 
-    /// Finds or creates a room and adds the player to it.
+    /// Finds or creates a room and adds the player to it, or reconnects by token.
     pub async fn quick_join(
         &self,
         player_id: PlayerId,
         name: String,
         color: Color,
+        reconnect_token: Option<String>,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<RoomSession, JoinFailure> {
-        let (room_id, command_tx, wake_tx, reply_rx) = {
+        if let Some(token) = reconnect_token {
+            let Some(room_id) = room::room_id_from_token(&token) else {
+                return Err(JoinFailure::ReconnectInvalid);
+            };
+            {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                prune_closed(&mut inner);
+                if !inner.rooms.contains_key(&room_id) {
+                    return Err(JoinFailure::ReconnectInvalid);
+                }
+            }
+            return self
+                .add_to_room(room_id, player_id, name, color, Some(token), outbound)
+                .await;
+        }
+
+        let candidates = {
             let mut inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             prune_closed(&mut inner);
-
             let max_players = usize::from(self.config.sim.world.max_players);
-            let room_id = if let Some((&room_id, _)) = inner
+            inner
                 .rooms
                 .iter()
-                .find(|(_, room)| room.players.len() < max_players)
-            {
-                room_id
-            } else {
-                let room_id = RoomId(inner.next_room_id);
-                let next_room_id = inner
-                    .next_room_id
-                    .checked_add(1)
-                    .ok_or(JoinFailure::Internal)?;
-                let worker_index = inner
-                    .worker_rooms
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, rooms)| *rooms)
-                    .map(|(index, _)| index)
-                    .ok_or(JoinFailure::Internal)?;
-                if inner.rooms.len() >= self.config.max_rooms {
-                    return Err(JoinFailure::RoomFull);
-                }
+                .filter(|(_, room)| room.players.len() < max_players)
+                .map(|(&room_id, _)| room_id)
+                .collect::<Vec<_>>()
+        };
 
-                let (command_tx, command_rx) = mpsc::channel(self.config.inbound_queue_capacity);
-                let room = Room::new(
+        for room_id in candidates {
+            match self
+                .add_to_room(
                     room_id,
-                    Arc::clone(&self.config),
-                    Arc::clone(&self.metrics),
-                    inner.next_seed,
-                    command_rx,
+                    player_id,
+                    name.clone(),
+                    color,
+                    None,
+                    outbound.clone(),
                 )
-                .map_err(|_| JoinFailure::Internal)?;
-                let wake_tx = self
-                    .workers
-                    .sender(worker_index)
-                    .ok_or(JoinFailure::Internal)?
-                    .clone();
-                wake_tx
-                    .send(WorkerJob::Room(Box::new(room)))
-                    .map_err(|_| JoinFailure::Internal)?;
+                .await
+            {
+                Ok(session) => return Ok(session),
+                Err(JoinFailure::RoomFull | JoinFailure::Internal) => continue,
+                Err(failure) => return Err(failure),
+            }
+        }
 
-                inner.next_room_id = next_room_id;
-                inner.next_seed = inner.next_seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                inner.worker_rooms[worker_index] += 1;
-                inner.rooms.insert(
-                    room_id,
-                    ManagedRoom {
-                        worker_index,
-                        command_tx,
-                        wake_tx,
-                        players: BTreeSet::new(),
-                    },
-                );
-                self.metrics.room_created();
-                tracing::info!(%room_id, worker_index, "room created");
-                room_id
-            };
+        let room_id = self.create_room()?;
+        self.add_to_room(room_id, player_id, name, color, None, outbound)
+            .await
+    }
 
+    async fn add_to_room(
+        &self,
+        room_id: RoomId,
+        player_id: PlayerId,
+        name: String,
+        color: Color,
+        reconnect_token: Option<String>,
+        outbound: mpsc::Sender<Outbound>,
+    ) -> Result<RoomSession, JoinFailure> {
+        let (command_tx, wake_tx, reply_rx) = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let room = inner.rooms.get_mut(&room_id).ok_or(JoinFailure::Internal)?;
             room.players.insert(player_id);
             let (reply_tx, reply_rx) = oneshot::channel();
@@ -214,6 +224,7 @@ impl RoomManager {
                     player_id,
                     name,
                     color,
+                    reconnect_token,
                     outbound,
                     reply: reply_tx,
                 })
@@ -222,26 +233,33 @@ impl RoomManager {
                     JoinFailure::Internal
                 })?;
             room::wake(&room.wake_tx, room_id);
-            (
-                room_id,
-                room.command_tx.clone(),
-                room.wake_tx.clone(),
-                reply_rx,
-            )
+            (room.command_tx.clone(), room.wake_tx.clone(), reply_rx)
         };
 
         match reply_rx.await {
-            Ok(Ok(slot_id)) => Ok(RoomSession {
-                room_id,
-                slot_id,
-                command_tx,
-                wake_tx,
-            }),
+            Ok(Ok(info)) => {
+                {
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(room) = inner.rooms.get_mut(&room_id) {
+                        room.players.insert(player_id);
+                    }
+                }
+                Ok(RoomSession {
+                    room_id,
+                    slot_id: info.slot_id,
+                    command_tx,
+                    wake_tx,
+                })
+            }
             Ok(Err(error)) => {
                 self.release_placeholder(room_id, player_id);
                 match error {
                     JoinError::Full => Err(JoinFailure::RoomFull),
                     JoinError::AlreadyJoined | JoinError::Closed => Err(JoinFailure::Internal),
+                    JoinError::ReconnectInvalid => Err(JoinFailure::ReconnectInvalid),
                 }
             }
             Err(_) => {
@@ -249,6 +267,63 @@ impl RoomManager {
                 Err(JoinFailure::Internal)
             }
         }
+    }
+
+    fn create_room(&self) -> Result<RoomId, JoinFailure> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prune_closed(&mut inner);
+        if inner.rooms.len() >= self.config.max_rooms {
+            return Err(JoinFailure::RoomFull);
+        }
+        let room_id = RoomId(inner.next_room_id);
+        let next_room_id = inner
+            .next_room_id
+            .checked_add(1)
+            .ok_or(JoinFailure::Internal)?;
+        let worker_index = inner
+            .worker_rooms
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, rooms)| *rooms)
+            .map(|(index, _)| index)
+            .ok_or(JoinFailure::Internal)?;
+
+        let (command_tx, command_rx) = mpsc::channel(self.config.inbound_queue_capacity);
+        let room = Room::new(
+            room_id,
+            Arc::clone(&self.config),
+            Arc::clone(&self.metrics),
+            inner.next_seed,
+            command_rx,
+        )
+        .map_err(|_| JoinFailure::Internal)?;
+        let wake_tx = self
+            .workers
+            .sender(worker_index)
+            .ok_or(JoinFailure::Internal)?
+            .clone();
+        wake_tx
+            .send(WorkerJob::Room(Box::new(room)))
+            .map_err(|_| JoinFailure::Internal)?;
+
+        inner.next_room_id = next_room_id;
+        inner.next_seed = inner.next_seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        inner.worker_rooms[worker_index] += 1;
+        inner.rooms.insert(
+            room_id,
+            ManagedRoom {
+                worker_index,
+                command_tx,
+                wake_tx,
+                players: BTreeSet::new(),
+            },
+        );
+        self.metrics.room_created();
+        tracing::info!(%room_id, worker_index, "room created");
+        Ok(room_id)
     }
 
     /// Removes a player from room capacity accounting.

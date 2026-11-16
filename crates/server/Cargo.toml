@@ -10,10 +10,12 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+bot = { path = "../bot" }
 cell = { path = "../cell" }
 crossbeam-channel.workspace = true
 futures-util.workspace = true
 protocol = { path = "../protocol" }
+rand.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

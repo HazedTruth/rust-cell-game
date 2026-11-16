@@ -24,6 +24,8 @@ pub struct Session {
     pub world: Option<WorldConfig>,
     /// Authoritative tick rate.
     pub tick_rate: u16,
+    /// Token for resuming this slot after a disconnect.
+    pub reconnect_token: Option<String>,
 }
 
 /// Human-readable connection state shown by the UI.
@@ -80,6 +82,7 @@ pub struct Transport {
     sender: Option<WsSender>,
     receiver: Option<WsReceiver>,
     url: String,
+    reconnect_token: Option<String>,
 }
 
 impl Transport {
@@ -131,6 +134,7 @@ fn connect_transport(mut transport: NonSendMut<Transport>, mut status: ResMut<Co
 
 fn disconnect_transport(mut transport: NonSendMut<Transport>) {
     transport.clear();
+    transport.reconnect_token = None;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,6 +168,8 @@ fn poll_transport(
             }
             WsEvent::Message(WsMessage::Text(text)) => match JsonCodec.decode(text.as_bytes()) {
                 Ok(message) => {
+                    let was_welcome = matches!(message, ServerMessage::Welcome { .. });
+                    let was_error = matches!(message, ServerMessage::Error { .. });
                     handle_server_message(
                         message,
                         &mut transport,
@@ -175,6 +181,12 @@ fn poll_transport(
                         &mut next_state,
                         now,
                     );
+                    if was_welcome {
+                        transport.reconnect_token = session.reconnect_token.clone();
+                    } else if was_error {
+                        transport.reconnect_token = None;
+                        session.reconnect_token = None;
+                    }
                 }
                 Err(error) => status.error(format!("Protocol error: {error}")),
             },
@@ -218,7 +230,7 @@ fn handle_server_message(
             player_id,
             room_id,
             slot_id,
-            reconnect_token: _,
+            reconnect_token,
             game: _,
             protocol_version: _,
             content_version: _,
@@ -231,6 +243,7 @@ fn handle_server_message(
             session.slot_id = Some(slot_id);
             session.world = Some(world.clone());
             session.tick_rate = tick_rate;
+            session.reconnect_token = reconnect_token;
             net.set_world_config(&world, slot_id);
             predictor.set_config(net.sim_config().clone());
             status.info(format!("Joined room {room_id}. Loading world ..."));
@@ -400,7 +413,14 @@ pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
             color: profile.color(),
         },
     );
-    send_client_message(transport, &ClientMessage::Join(JoinRequest::QuickJoin));
+    if let Some(token) = transport.reconnect_token.clone() {
+        send_client_message(
+            transport,
+            &ClientMessage::Join(JoinRequest::Reconnect { token }),
+        );
+    } else {
+        send_client_message(transport, &ClientMessage::Join(JoinRequest::QuickJoin));
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
