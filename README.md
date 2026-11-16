@@ -16,36 +16,130 @@ crates/swarm/      headless load-test clients
 xtask/             build and packaging commands
 ```
 
-## Prerequisites
+## Setup
 
-The devcontainer installs the Rust toolchain, `wasm32-unknown-unknown`, clippy, rustfmt, and `wasm-bindgen`.
+### Inside the devcontainer
 
-Outside the devcontainer, install Rust with rustup and run:
+The devcontainer's `postCreateCommand` installs the Rust toolchain, `wasm32-unknown-unknown`, clippy, rustfmt, `wasm-bindgen`, Node, and the native Bevy build dependencies. No per-run setup is needed.
+
+If `cargo` is not found in a shell, run:
 
 ```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+Ports `3000` and `8000` are already forwarded by `.devcontainer/devcontainer.json`.
+
+### Outside the devcontainer
+
+Install Rust and the WASM target:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup component add clippy rustfmt
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
-## Commands
+Install the native Bevy dependencies. On Debian/Ubuntu:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  build-essential pkg-config \
+  libasound2-dev libudev-dev \
+  libx11-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 \
+  libxrandr-dev libwayland-dev
+```
+
+You also need Python 3 for the static file server. Node 20 and npm are only needed for the optional browser smoke test.
+
+## Run the Browser Game
+
+Use two terminals.
+
+Terminal 1, start the authoritative server:
+
+```bash
+cargo run -p server
+```
+
+Terminal 2, build the browser client and serve it:
+
+```bash
+cargo xtask wasm-build
+python3 -m http.server 8000 -d dist
+```
+
+Open this URL in your browser:
+
+```text
+http://localhost:8000/?server=ws://localhost:3000/ws
+```
+
+The `server` query parameter is the WebSocket endpoint. It is explicit here so the browser always connects to the forwarded port.
+
+The first `wasm-build` takes a few minutes because it compiles Bevy in release mode. Later builds are incremental.
+
+If you access the container through Docker port publishing instead of VS Code port forwarding, the server may need to listen on all interfaces:
+
+```bash
+CELLGAME_BIND=0.0.0.0:3000 cargo run -p server
+```
+
+### Rebuild the browser client
+
+With the static server still running, build from another terminal:
+
+```bash
+cargo xtask wasm-build
+```
+
+Then refresh the browser tab. Restart the server terminal after server-side changes.
+
+## Run the Native Client
+
+Terminal 1:
+
+```bash
+cargo run -p server
+```
+
+Terminal 2:
+
+```bash
+cargo run -p client
+```
+
+The native client connects to `ws://127.0.0.1:3000/ws` by default. Override it with:
+
+```bash
+CELLGAME_SERVER=ws://127.0.0.1:3000/ws cargo run -p client
+```
+
+Native rendering needs an X/Wayland display and a usable GPU. In a headless devcontainer, use the browser workflow.
+
+## Controls
+
+- `Enter` in the menu quick-joins a room.
+- `A`/`D` changes the name and `Left`/`Right` changes the color in the menu.
+- `WASD` or arrow keys move.
+- `Enter` respawns after death.
+- `Esc` leaves the room.
+
+## Development Commands
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
-cargo run -p server
-cargo run -p client
+cargo check -p client --target wasm32-unknown-unknown
 cargo bench -p cell
 cargo run -p xtask -- bench-sim
 cargo run -p swarm -- smoke
 ```
 
 ## Server
-
-```bash
-cargo run -p server
-```
 
 The server binds to `127.0.0.1:3000` by default. Override it with environment variables:
 
@@ -67,39 +161,9 @@ The Phase 2 load report is generated with:
 cargo run --release -p server --example load_report
 ```
 
-## Client
+## Browser Smoke Test
 
-Run the native client against a local server:
-
-```bash
-cargo run -p server
-cargo run -p client
-```
-
-The native client connects to `ws://127.0.0.1:3000/ws`. Override this with `CELLGAME_SERVER`.
-
-Controls:
-
-- `Enter` in the menu quick-joins a room.
-- `A`/`D` changes the name and `Left`/`Right` changes the color in the menu.
-- `WASD` or arrow keys move.
-- `Enter` respawns after death.
-- `Esc` leaves the room.
-
-## Browser Build
-
-```bash
-cargo xtask wasm-build
-python3 -m http.server 8000 -d dist
-```
-
-Open <http://localhost:8000>. The browser client connects to the page host on port `3000` by default. Override the endpoint with a query parameter:
-
-```text
-http://localhost:8000/?server=ws://127.0.0.1:3000/ws
-```
-
-The release WASM artifact is about 29.7 MB (7.0 MB gzip). The browser smoke test covers load, quick join, two-client visibility, and local movement:
+The smoke test starts its own server and static file server on ports `3000` and `8000`, then drives two Chromium pages with Playwright. Stop any dev server using those ports first.
 
 ```bash
 cargo build -p server
@@ -108,4 +172,4 @@ npm install
 npm run smoke
 ```
 
-The smoke test starts the server and static file server, then drives two Chromium pages with Playwright.
+The release WASM artifact is about 29.7 MB (7.0 MB gzip). The smoke test covers load, quick join, two-client visibility, and local movement.
