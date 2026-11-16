@@ -122,7 +122,7 @@ enum LobbyRequest {
 Notes:
 
 - `move_dir` is a direction vector with length <= 1. The server clamps or rejects invalid magnitudes.
-- `seq` is monotonic per connection and starts at 1 after joining a room.
+- `seq` is monotonic and starts at 1 for a client process. It stays increasing across respawns and reconnects; the server accepts any first sequence greater than zero and rejects stale sequences.
 - Clients send input at a rate configured by the server, expected to be 30 Hz in the MVP.
 - The MVP has no fire or split actions.
 - Lobby messages may be handled before a player is in a room.

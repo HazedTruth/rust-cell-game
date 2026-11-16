@@ -26,6 +26,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo build -p client --target wasm32-unknown-unknown
 cargo run -p xtask -- wasm-build
+cargo build -p server
+(cd scripts && npm install && npm run smoke)
 cargo run -p swarm -- --scenario <name>
 cargo bench
 ```
@@ -33,7 +35,7 @@ cargo bench
 Notes:
 
 - Native tests are the default. WASM tests are limited to what runs in a browser or wasm runtime.
-- The Rust toolchain is not installed in the current devcontainer; Phase 0 adds it.
+- The devcontainer installs the Rust toolchain and native Bevy build dependencies.
 - CI must cache Rust builds and WASM tooling to stay fast.
 
 ## Unit Tests
@@ -139,7 +141,8 @@ Scenarios are defined in [performance.md](performance.md).
 
 - Build the client for `wasm32-unknown-unknown`.
 - Serve the build and verify startup in a browser.
-- Smoke test connect, quick join, movement, death, respawn, and disconnect.
+- Smoke test load, connect, quick join, two-client visibility, and movement with `scripts/browser-smoke.mjs`.
+- Server integration tests cover death and respawn; scripted browser death/respawn is a Phase 6 follow-up.
 - Track build size and startup time.
 - Keep native tests as the primary logic coverage; use browser smoke tests for integration.
 

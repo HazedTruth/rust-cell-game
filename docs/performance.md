@@ -70,6 +70,10 @@ Phase 2 measurement (release build, 13th Gen Intel i9-13900K) revised the provis
 | Snapshot size | <=2 KB typical at 100 players with AOI/delta |
 | Encode p99 per room | Within snapshot budget |
 
+### Client Startup
+
+Phase 3 recorded the release browser client at 29.7 MB WASM (7.0 MB gzip) and 108.7 KB of JavaScript bindings. Headless Chromium with SwiftShader CPU WebGL2 reached the menu in 0.499 s for the first page; a second concurrent page took 5.681 s because the first page was already rendering in software. These are local reference numbers, not hosted-network targets. See [the Phase 3 report](reports/phase3-client.json).
+
 ## Benchmark Scenarios
 
 Benchmarks live in the relevant crates and are orchestrated by `xtask`.

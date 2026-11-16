@@ -1,0 +1,23 @@
+{
+  "arch": "x86_64",
+  "build_profile": "release",
+  "browser": "headless Chromium with SwiftShader CPU WebGL2",
+  "browser_startup": {
+    "first_page_ms": 499,
+    "second_concurrent_page_ms": 5681,
+    "note": "The second page started while the first page was rendering in software, so this is not a clean warm-start measurement."
+  },
+  "generated_by": "scripts/browser-smoke.mjs",
+  "gzip_bytes": 7043644,
+  "javascript_bindings_bytes": 108698,
+  "os": "linux",
+  "protocol_version": 1,
+  "smoke": {
+    "cells_seen_per_page": 2,
+    "local_movement": "passed",
+    "pages": 2,
+    "screenshot": "docs/reports/phase3-browser.png"
+  },
+  "wasm_bindgen_version": "0.2.130",
+  "wasm_bytes": 29742623
+}

@@ -24,7 +24,7 @@ The absence of interpolation means the client renders the latest predicted/dead-
 
 The client predicts only its own cell.
 
-1. On input, assign a new monotonic sequence number.
+1. On input, assign a new monotonic sequence number. The first is 1; sequences keep increasing across respawns so a new life is not rejected as stale.
 2. Apply the movement step immediately using the shared `cell` step function.
 3. Send `Input { seq, move_dir }` to the server.
 4. Store the input in an unacknowledged history buffer.

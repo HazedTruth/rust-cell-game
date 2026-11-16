@@ -25,6 +25,13 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install native client dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libudev-dev libx11-dev libxcursor-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev libwayland-dev
+
       - name: Format
         run: cargo fmt --all --check
 

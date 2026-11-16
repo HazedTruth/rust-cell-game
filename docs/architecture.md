@@ -154,24 +154,23 @@ The `client` crate is a Bevy application that builds natively for development an
 
 ### States
 
-- `Connecting`
 - `MainMenu`
-- `LobbyBrowser`
-- `Lobby`
+- `Connecting`
+- `QuickJoin`
 - `Playing`
 - `Dead`
 
+Lobby states arrive with the lobby phase.
+
 ### Plugins/Modules
 
-- `transport`: WebSocket connection, frame handling, reconnect attempts.
-- `net`: message decode, snapshot buffers, input sequencing.
-- `prediction`: local cell simulation, input history, reconciliation.
-- `remote`: dead reckoning and correction thresholds for other cells.
-- `render`: world, food, cells, names, mass/score.
-- `ui`: menus, lobby screens, HUD, leaderboard, death screen.
-- `cell`: cell-game-specific setup and tuning data.
+- `transport`: non-send WebSocket state, handshake/join, frame handling, input clock, and error states.
+- `netcode`: message-derived world state, input sequencing, local prediction/reconciliation, and remote dead reckoning.
+- `profile`: name and color selection.
+- `render`: world, food, cells, names, camera follow, and mass-based zoom.
+- `ui`: menu, connecting/quick-join screens, HUD, leaderboard, and death screen.
 
-The client uses the same `cell` movement step as the server for local prediction. Rendering reads predicted local state and dead-reckoned remote state. There is no interpolation buffer.
+The client uses the same `cell` movement step as the server for local prediction. Rendering reads predicted local state and dead-reckoned remote state. There is no interpolation buffer. Bevy's `NonSend` resource is used for `ewebsock` because its sender and receiver are not `Send + Sync` on all targets.
 
 ### Native Development
 

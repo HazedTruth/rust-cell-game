@@ -1,0 +1,441 @@
+//! WebSocket transport and protocol dispatch.
+
+use bevy::prelude::*;
+use ewebsock::{Options, WsEvent, WsMessage, WsReceiver, WsSender};
+use protocol::{
+    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec, PROTOCOL_VERSION,
+    PlayerId, RoomId, ServerMessage, SlotId, Tick, WorldConfig,
+};
+
+use crate::netcode::{NetWorld, Predictor};
+use crate::profile::PlayerProfile;
+use crate::{AppState, ClientSet};
+
+/// Estimated or confirmed server connection details.
+#[derive(Debug, Clone, Default, Resource)]
+pub struct Session {
+    /// Assigned player identity.
+    pub player_id: Option<PlayerId>,
+    /// Joined room.
+    pub room_id: Option<RoomId>,
+    /// Assigned slot.
+    pub slot_id: Option<SlotId>,
+    /// World configuration from `Welcome`.
+    pub world: Option<WorldConfig>,
+    /// Authoritative tick rate.
+    pub tick_rate: u16,
+}
+
+/// Human-readable connection state shown by the UI.
+#[derive(Debug, Clone, Resource)]
+pub struct ConnectionStatus {
+    /// Text shown in menus and the HUD.
+    pub text: String,
+    /// Whether the latest message indicates a failure.
+    pub is_error: bool,
+}
+
+impl Default for ConnectionStatus {
+    fn default() -> Self {
+        Self {
+            text: "Choose a name and color, then press Enter to quick join.".to_owned(),
+            is_error: false,
+        }
+    }
+}
+
+impl ConnectionStatus {
+    fn info(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.is_error = false;
+    }
+
+    fn error(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.is_error = true;
+    }
+}
+
+/// Death information from the server.
+#[derive(Debug, Clone, Resource)]
+pub struct DeathInfo {
+    /// Name of the killer, if known.
+    pub killer: Option<String>,
+    /// Tick at which respawn becomes available.
+    pub available_at: Tick,
+}
+
+impl Default for DeathInfo {
+    fn default() -> Self {
+        Self {
+            killer: None,
+            available_at: Tick(0),
+        }
+    }
+}
+
+/// Non-send WebSocket state.
+#[derive(Default)]
+pub struct Transport {
+    sender: Option<WsSender>,
+    receiver: Option<WsReceiver>,
+    url: String,
+}
+
+impl Transport {
+    fn clear(&mut self) {
+        self.sender = None;
+        self.receiver = None;
+    }
+}
+
+/// Transport and protocol plugin.
+pub struct TransportPlugin;
+
+impl Plugin for TransportPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Session>()
+            .init_resource::<ConnectionStatus>()
+            .init_resource::<DeathInfo>()
+            .insert_non_send_resource(Transport::default())
+            .init_resource::<PredictionClock>()
+            .add_systems(OnEnter(AppState::Connecting), connect_transport)
+            .add_systems(OnEnter(AppState::MainMenu), disconnect_transport)
+            .add_systems(
+                Update,
+                (
+                    poll_transport.in_set(ClientSet::Network),
+                    predict_local.in_set(ClientSet::Simulate),
+                ),
+            );
+    }
+}
+
+fn connect_transport(mut transport: NonSendMut<Transport>, mut status: ResMut<ConnectionStatus>) {
+    transport.clear();
+    let url = server_url();
+    status.info(format!("Connecting to {url} ..."));
+    let options = Options {
+        max_incoming_frame_size: 256 * 1024,
+        ..Options::default()
+    };
+    match ewebsock::connect(url.clone(), options) {
+        Ok((sender, receiver)) => {
+            transport.sender = Some(sender);
+            transport.receiver = Some(receiver);
+            transport.url = url;
+        }
+        Err(error) => status.error(format!("Could not connect: {error}")),
+    }
+}
+
+fn disconnect_transport(mut transport: NonSendMut<Transport>) {
+    transport.clear();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poll_transport(
+    mut transport: NonSendMut<Transport>,
+    mut net: ResMut<NetWorld>,
+    mut predictor: ResMut<Predictor>,
+    mut session: ResMut<Session>,
+    mut status: ResMut<ConnectionStatus>,
+    mut death: ResMut<DeathInfo>,
+    mut next_state: ResMut<NextState<AppState>>,
+    state: Res<State<AppState>>,
+    profile: Res<PlayerProfile>,
+    time: Res<Time>,
+) {
+    let Some(receiver) = transport.receiver.as_ref() else {
+        return;
+    };
+    let mut events = Vec::new();
+    while let Some(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    let now = time.elapsed_secs();
+
+    for event in events {
+        match event {
+            WsEvent::Opened => {
+                status.info("Connected. Joining a room ...");
+                send_join(&mut transport, &profile);
+                next_state.set(AppState::QuickJoin);
+            }
+            WsEvent::Message(WsMessage::Text(text)) => match JsonCodec.decode(text.as_bytes()) {
+                Ok(message) => {
+                    handle_server_message(
+                        message,
+                        &mut transport,
+                        &mut net,
+                        &mut predictor,
+                        &mut session,
+                        &mut status,
+                        &mut death,
+                        &mut next_state,
+                        now,
+                    );
+                }
+                Err(error) => status.error(format!("Protocol error: {error}")),
+            },
+            WsEvent::Message(WsMessage::Binary(_)) => {
+                status.error("Server sent an unsupported binary frame.");
+            }
+            WsEvent::Message(WsMessage::Unknown(kind)) => {
+                status.error(format!("Server sent an unknown frame: {kind}"));
+            }
+            WsEvent::Message(_) => {}
+            WsEvent::Error(error) => {
+                status.error(format!("Connection error: {error}"));
+                transport.clear();
+                next_state.set(AppState::MainMenu);
+            }
+            WsEvent::Closed => {
+                if !status.is_error && *state.get() != AppState::MainMenu {
+                    status.info("Connection closed.");
+                    next_state.set(AppState::MainMenu);
+                }
+                transport.clear();
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_server_message(
+    message: ServerMessage,
+    transport: &mut Transport,
+    net: &mut NetWorld,
+    predictor: &mut Predictor,
+    session: &mut Session,
+    status: &mut ConnectionStatus,
+    death: &mut DeathInfo,
+    next_state: &mut NextState<AppState>,
+    now: f32,
+) {
+    match message {
+        ServerMessage::Welcome {
+            player_id,
+            room_id,
+            slot_id,
+            reconnect_token: _,
+            game: _,
+            protocol_version: _,
+            content_version: _,
+            codec: _,
+            tick_rate,
+            world,
+        } => {
+            session.player_id = Some(player_id);
+            session.room_id = Some(room_id);
+            session.slot_id = Some(slot_id);
+            session.world = Some(world.clone());
+            session.tick_rate = tick_rate;
+            net.set_world_config(&world, slot_id);
+            predictor.set_config(net.sim_config().clone());
+            status.info(format!("Joined room {room_id}. Loading world ..."));
+        }
+        ServerMessage::WorldInit { tick, cells, food } => {
+            let local = session
+                .slot_id
+                .and_then(|slot| cells.iter().find(|cell| cell.slot_id == slot).cloned());
+            net.apply_world_init(tick, cells, food, now);
+            if let Some(local) = local {
+                predictor.adopt(&local);
+            } else {
+                predictor.clear();
+            }
+            death.killer = None;
+            death.available_at = Tick(0);
+            status.info("Playing. WASD or arrows to move, Esc to leave.");
+            next_state.set(AppState::Playing);
+        }
+        ServerMessage::Snapshot {
+            tick,
+            acked_input_seq,
+            cells,
+            food_added,
+            food_removed,
+            events: _,
+        } => {
+            let local = session
+                .slot_id
+                .and_then(|slot| cells.iter().find(|cell| cell.slot_id == slot).cloned());
+            net.apply_snapshot(tick, cells, food_added, food_removed, now);
+            if let Some(local) = local {
+                if predictor.cell().is_some() {
+                    predictor.reconcile(&local, acked_input_seq);
+                } else {
+                    predictor.adopt(&local);
+                }
+            }
+        }
+        ServerMessage::Leaderboard { entries } => net.apply_leaderboard(entries),
+        ServerMessage::Died {
+            killer_name,
+            respawn_available_at,
+        } => {
+            net.mark_local_dead();
+            predictor.clear();
+            death.killer = killer_name;
+            death.available_at = respawn_available_at;
+            status.info("You were eaten. Press Enter to respawn when ready.");
+            next_state.set(AppState::Dead);
+        }
+        ServerMessage::Respawned { cell } => {
+            net.apply_self_spawn(cell.clone(), now);
+            predictor.adopt(&cell);
+            death.killer = None;
+            death.available_at = Tick(0);
+            status.info("Respawned. WASD or arrows to move.");
+            next_state.set(AppState::Playing);
+        }
+        ServerMessage::Error { code, message } => {
+            status.error(format!("{code:?}: {message}"));
+            transport.clear();
+            next_state.set(AppState::MainMenu);
+        }
+        ServerMessage::RoomClosed { reason } => {
+            status.error(format!("Room closed: {reason}"));
+            transport.clear();
+            next_state.set(AppState::MainMenu);
+        }
+        ServerMessage::PlayerJoined { .. }
+        | ServerMessage::PlayerLeft { .. }
+        | ServerMessage::LobbyList { .. }
+        | ServerMessage::LobbyState { .. }
+        | ServerMessage::Pong { .. } => {}
+    }
+}
+
+impl Transport {
+    /// Sends a protocol message when connected.
+    pub fn send(&mut self, message: &ClientMessage) {
+        send_client_message(self, message);
+    }
+
+    /// Whether a socket sender is available.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.sender.is_some()
+    }
+}
+
+fn send_client_message(transport: &mut Transport, message: &ClientMessage) {
+    let Ok(bytes) = JsonCodec.encode(message) else {
+        return;
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return;
+    };
+    if let Some(sender) = transport.sender.as_mut() {
+        sender.send(WsMessage::Text(text));
+    }
+}
+
+/// Accumulates fixed 30 Hz prediction steps.
+#[derive(Debug, Default, Resource)]
+pub struct PredictionClock {
+    accumulator: f32,
+}
+
+fn predict_local(
+    mut transport: NonSendMut<Transport>,
+    mut predictor: ResMut<Predictor>,
+    mut clock: ResMut<PredictionClock>,
+    session: Res<Session>,
+    keys: Res<ButtonInput<KeyCode>>,
+    state: Res<State<AppState>>,
+    time: Res<Time>,
+) {
+    if *state.get() != AppState::Playing || !transport.is_connected() {
+        return;
+    }
+    let tick_rate = if session.tick_rate == 0 {
+        30.0
+    } else {
+        f32::from(session.tick_rate)
+    };
+    let interval = 1.0 / tick_rate;
+    clock.accumulator = (clock.accumulator + time.delta_secs()).min(0.25);
+    let direction = input_direction(&keys);
+    while clock.accumulator >= interval {
+        clock.accumulator -= interval;
+        if let Some(command) = predictor.predict(direction) {
+            transport.send(&ClientMessage::Input {
+                seq: command.seq,
+                move_dir: command.direction,
+            });
+        }
+    }
+}
+
+fn input_direction(keys: &ButtonInput<KeyCode>) -> protocol::Vec2 {
+    let mut x = 0.0;
+    let mut y = 0.0;
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        x -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        y -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        y += 1.0;
+    }
+    protocol::Vec2::new(x, y)
+}
+
+/// Sends the join request immediately after the Hello frame.
+pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
+    send_client_message(
+        transport,
+        &ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            content_version: CONTENT_VERSION,
+            codec: CodecId::Json,
+            name: profile.name().to_owned(),
+            color: profile.color(),
+        },
+    );
+    send_client_message(transport, &ClientMessage::Join(JoinRequest::QuickJoin));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn server_url() -> String {
+    std::env::var("CELLGAME_SERVER").unwrap_or_else(|_| "ws://127.0.0.1:3000/ws".to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn server_url() -> String {
+    let Some(window) = web_sys::window() else {
+        return "ws://127.0.0.1:3000/ws".to_owned();
+    };
+    let location = window.location();
+    if let Ok(search) = location.search() {
+        for pair in search.trim_start_matches('?').split('&') {
+            if let Some(value) = pair.strip_prefix("server=") {
+                if !value.is_empty() {
+                    return value.to_owned();
+                }
+            }
+        }
+    }
+    let scheme = if location.protocol().is_ok_and(|value| value == "https:") {
+        "wss"
+    } else {
+        "ws"
+    };
+    let host = location
+        .hostname()
+        .unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let port = location.port().unwrap_or_default();
+    let suffix = if port == "3000" {
+        String::new()
+    } else {
+        ":3000".to_owned()
+    };
+    format!("{scheme}://{host}{suffix}/ws")
+}

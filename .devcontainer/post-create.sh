@@ -15,6 +15,7 @@ install_system_dependencies() {
         libxcursor-dev
         libxi-dev
         libxkbcommon-dev
+        libxkbcommon-x11-0
         libxrandr-dev
         libwayland-dev
         binaryen

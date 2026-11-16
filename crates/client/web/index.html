@@ -5,38 +5,30 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cell Game</title>
     <style>
+      html,
       body {
-        background: #0f1419;
-        color: #e6edf3;
-        font-family: system-ui, sans-serif;
-        display: grid;
-        min-height: 100vh;
+        background: #091018;
+        height: 100%;
         margin: 0;
-        place-items: center;
+        overflow: hidden;
+        width: 100%;
       }
 
-      main {
-        text-align: center;
-      }
-
-      #status {
-        color: #8b949e;
+      #bevy {
+        display: block;
+        height: 100%;
+        outline: none;
+        width: 100%;
       }
     </style>
   </head>
   <body>
-    <main>
-      <h1>Cell Game</h1>
-      <p id="status">Loading client skeleton...</p>
-    </main>
+    <canvas id="bevy"></canvas>
     <script type="module">
       import init from "./pkg/cellgame_client.js";
 
       init().catch((error) => {
-        const status = document.getElementById("status");
-        if (status) {
-          status.textContent = `Failed to load WASM client: ${error}`;
-        }
+        document.title = "Cell Game - Failed";
         console.error(error);
       });
     </script>

@@ -67,6 +67,25 @@ The Phase 2 load report is generated with:
 cargo run --release -p server --example load_report
 ```
 
+## Client
+
+Run the native client against a local server:
+
+```bash
+cargo run -p server
+cargo run -p client
+```
+
+The native client connects to `ws://127.0.0.1:3000/ws`. Override this with `CELLGAME_SERVER`.
+
+Controls:
+
+- `Enter` in the menu quick-joins a room.
+- `A`/`D` changes the name and `Left`/`Right` changes the color in the menu.
+- `WASD` or arrow keys move.
+- `Enter` respawns after death.
+- `Esc` leaves the room.
+
 ## Browser Build
 
 ```bash
@@ -74,6 +93,19 @@ cargo xtask wasm-build
 python3 -m http.server 8000 -d dist
 ```
 
-Open <http://localhost:8000>.
+Open <http://localhost:8000>. The browser client connects to the page host on port `3000` by default. Override the endpoint with a query parameter:
 
-The current client is a WASM bootstrap. The playable Bevy client arrives in Phase 3.
+```text
+http://localhost:8000/?server=ws://127.0.0.1:3000/ws
+```
+
+The release WASM artifact is about 29.7 MB (7.0 MB gzip). The browser smoke test covers load, quick join, two-client visibility, and local movement:
+
+```bash
+cargo build -p server
+cd scripts
+npm install
+npm run smoke
+```
+
+The smoke test starts the server and static file server, then drives two Chromium pages with Playwright.

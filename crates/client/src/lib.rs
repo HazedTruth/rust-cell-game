@@ -1,12 +1,97 @@
-//! Browser client entry point.
+//! Bevy client for the cell game.
 //!
-//! Phase 3 replaces this skeleton with the Bevy application. For now it proves
-//! that the crate builds for `wasm32-unknown-unknown` and can start in a page.
+//! The same application code builds natively for development and for
+//! `wasm32-unknown-unknown` in the browser.
 
-/// Returns the protocol version the client skeleton was built against.
+pub mod netcode;
+pub mod profile;
+pub mod render;
+pub mod transport;
+pub mod ui;
+
+use bevy::prelude::*;
+use bevy::window::WindowResolution;
+
+use crate::netcode::{NetWorld, Predictor};
+use crate::profile::PlayerProfile;
+use crate::render::RenderPlugin;
+use crate::transport::TransportPlugin;
+use crate::ui::UiPlugin;
+
+/// Top-level UI and gameplay states.
+#[derive(States, Debug, Clone, Copy, Default, Eq, PartialEq, Hash)]
+pub enum AppState {
+    /// Name/color selection.
+    #[default]
+    MainMenu,
+    /// Opening the WebSocket connection.
+    Connecting,
+    /// Waiting for the server to place the player in a room.
+    QuickJoin,
+    /// Active gameplay.
+    Playing,
+    /// Waiting to respawn.
+    Dead,
+}
+
+/// Ordered client system sets.
+#[derive(SystemSet, Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub enum ClientSet {
+    /// Network polling and protocol dispatch.
+    Network,
+    /// Local prediction and input sending.
+    Simulate,
+    /// Camera follow and zoom.
+    Camera,
+    /// World entity synchronization.
+    Render,
+    /// Menus, HUD, and death screens.
+    Ui,
+}
+
+/// Returns the protocol version the client was built against.
 #[must_use]
 pub fn protocol_version() -> u16 {
     protocol::PROTOCOL_VERSION
+}
+
+/// Builds the Bevy application.
+#[must_use]
+pub fn build_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Cell Game".to_owned(),
+            resolution: WindowResolution::new(1280.0, 720.0),
+            canvas: Some("#bevy".to_owned()),
+            fit_canvas_to_parent: true,
+            ..default()
+        }),
+        ..default()
+    }))
+    .insert_resource(ClearColor(Color::srgb(0.035, 0.055, 0.075)))
+    .init_state::<AppState>()
+    .init_resource::<PlayerProfile>()
+    .init_resource::<NetWorld>()
+    .init_resource::<Predictor>()
+    .configure_sets(
+        Update,
+        (
+            ClientSet::Network,
+            ClientSet::Simulate,
+            ClientSet::Camera,
+            ClientSet::Render,
+            ClientSet::Ui,
+        )
+            .chain(),
+    )
+    .add_plugins((TransportPlugin, RenderPlugin, UiPlugin));
+    app
+}
+
+/// Runs the native client.
+pub fn run_native() {
+    let _ = build_app().run();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -14,21 +99,9 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
-pub fn start() -> Result<(), JsValue> {
+pub fn start() {
     console_error_panic_hook::set_once();
-
-    let window = web_sys::window().ok_or_else(|| JsValue::from_str("window is unavailable"))?;
-    let document = window
-        .document()
-        .ok_or_else(|| JsValue::from_str("document is unavailable"))?;
-
-    if let Some(element) = document.get_element_by_id("status") {
-        element.set_text_content(Some(
-            "Client skeleton loaded. The Bevy client arrives in Phase 3.",
-        ));
-    }
-
-    Ok(())
+    let _ = build_app().run();
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ fn wasm_build() -> Result<(), String> {
             "--lib",
             "--target",
             WASM_TARGET,
+            "--release",
             "--target-dir",
             artifact_dir
                 .to_str()
@@ -54,7 +55,7 @@ fn wasm_build() -> Result<(), String> {
 
     let wasm = artifact_dir
         .join(WASM_TARGET)
-        .join("debug")
+        .join("release")
         .join(format!("{CLIENT_LIB}.wasm"));
     if !wasm.is_file() {
         return Err(format!("expected WASM artifact at {}", wasm.display()));
@@ -76,6 +77,8 @@ fn wasm_build() -> Result<(), String> {
                 .ok_or_else(|| "output path is not valid UTF-8".to_owned())?,
             "--out-name",
             CLIENT_LIB,
+            "--remove-name-section",
+            "--remove-producers-section",
             wasm.to_str()
                 .ok_or_else(|| "WASM path is not valid UTF-8".to_owned())?,
         ],
