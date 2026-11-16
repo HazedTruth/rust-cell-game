@@ -1,18 +1,491 @@
 //! Cell-game bot controllers and difficulty presets.
 //!
-//! Phase 4 adds perception, target selection, and takeover behavior.
+//! Bots consume a public simulation view and produce movement directions through
+//! the same input path as human players.
+
+use cell::{CellState, FoodState, SlotState, Vec2, World, WorldConfig};
+use protocol::SlotId;
 
 /// Default decision rate for bots in hertz.
 pub const DEFAULT_THINK_RATE_HZ: u16 = 5;
 
 const _: () = assert!(DEFAULT_THINK_RATE_HZ < cell::TICK_RATE_HZ);
 
+/// Tunable bot behavior parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Difficulty {
+    /// Extra ticks before a new decision is applied.
+    pub reaction_delay_ticks: u32,
+    /// Maximum angular aim noise in radians.
+    pub aim_noise_radians: f32,
+    /// Chance each think to pick a random direction instead.
+    pub wander_chance: f32,
+    /// How much larger a threat must be to trigger fleeing.
+    pub flee_mass_ratio: f32,
+    /// How much smaller prey must be to be considered edible.
+    pub chase_mass_ratio: f32,
+    /// Radius used when scanning for nearby entities.
+    pub perception_radius: f32,
+    /// Distance from bounds treated as dangerous.
+    pub edge_margin: f32,
+}
+
+impl Difficulty {
+    /// Conservative and slow bot.
+    #[must_use]
+    pub const fn easy() -> Self {
+        Self {
+            reaction_delay_ticks: 10,
+            aim_noise_radians: 0.45,
+            wander_chance: 0.20,
+            flee_mass_ratio: 1.05,
+            chase_mass_ratio: 1.35,
+            perception_radius: 700.0,
+            edge_margin: 180.0,
+        }
+    }
+
+    /// Default room-fill bot.
+    #[must_use]
+    pub const fn medium() -> Self {
+        Self {
+            reaction_delay_ticks: 6,
+            aim_noise_radians: 0.20,
+            wander_chance: 0.08,
+            flee_mass_ratio: 1.10,
+            chase_mass_ratio: 1.25,
+            perception_radius: 900.0,
+            edge_margin: 220.0,
+        }
+    }
+
+    /// Aggressive and responsive bot.
+    #[must_use]
+    pub const fn hard() -> Self {
+        Self {
+            reaction_delay_ticks: 2,
+            aim_noise_radians: 0.08,
+            wander_chance: 0.03,
+            flee_mass_ratio: 1.15,
+            chase_mass_ratio: 1.20,
+            perception_radius: 1_100.0,
+            edge_margin: 260.0,
+        }
+    }
+}
+
+impl Default for Difficulty {
+    fn default() -> Self {
+        Self::medium()
+    }
+}
+
+/// Public information a bot may use for decisions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotView {
+    /// World bounds and tuning relevant to movement.
+    pub world: WorldConfig,
+    /// Controlled slot.
+    pub slot_id: SlotId,
+    /// Current live cell, if any.
+    pub self_cell: Option<CellState>,
+    /// Nearby visible cells.
+    pub cells: Vec<CellState>,
+    /// Nearby visible food.
+    pub food: Vec<FoodState>,
+}
+
+/// Builds a perception snapshot for one slot from the authoritative world.
+#[must_use]
+pub fn perceive(world: &World, slot_id: SlotId, radius: f32) -> BotView {
+    let self_cell = world.slot(slot_id).and_then(|slot| match slot.state() {
+        SlotState::Alive { cell_id } => world.cell(*cell_id).cloned(),
+        SlotState::Dead { .. } => None,
+    });
+    let center = self_cell.as_ref().map_or(Vec2::ZERO, |cell| cell.pos);
+    let mut cells: Vec<CellState> = if self_cell.is_some() {
+        world
+            .cells()
+            .filter(|cell| cell.slot_id != slot_id)
+            .filter(|cell| (cell.pos - center).length_squared() <= radius * radius)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    cells.sort_by_key(|cell| cell.id);
+    let mut food = world
+        .food_near(center, radius)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    food.sort_by_key(|item| item.id);
+
+    BotView {
+        world: world.config().world.clone(),
+        slot_id,
+        self_cell,
+        cells,
+        food,
+    }
+}
+
+/// Stateful bot controller.
+#[derive(Debug, Clone)]
+pub struct BotBrain {
+    difficulty: Difficulty,
+    think_interval_ticks: u32,
+    ticks_until_think: u32,
+    pending_delay: u32,
+    pending_direction: Option<Vec2>,
+    current_direction: Vec2,
+    wander_seed: u64,
+}
+
+impl BotBrain {
+    /// Creates a brain with the given difficulty and think rate.
+    #[must_use]
+    pub fn new(difficulty: Difficulty, think_rate_hz: u16, seed: u64) -> Self {
+        let think_rate_hz = think_rate_hz.max(1);
+        Self {
+            difficulty,
+            think_interval_ticks: (u32::from(cell::TICK_RATE_HZ) / u32::from(think_rate_hz)).max(1),
+            ticks_until_think: 0,
+            pending_delay: 0,
+            pending_direction: None,
+            current_direction: Vec2::ZERO,
+            wander_seed: seed,
+        }
+    }
+
+    /// Difficulty preset used by this brain.
+    #[must_use]
+    pub const fn difficulty(&self) -> Difficulty {
+        self.difficulty
+    }
+
+    /// Advances one simulation tick and returns the movement direction to apply.
+    pub fn tick(&mut self, view: &BotView) -> Vec2 {
+        if view.self_cell.is_none() {
+            self.current_direction = Vec2::ZERO;
+            self.pending_direction = None;
+            self.pending_delay = 0;
+            self.ticks_until_think = 0;
+            return Vec2::ZERO;
+        }
+
+        if self.pending_delay > 0 {
+            self.pending_delay -= 1;
+            if self.pending_delay == 0 {
+                if let Some(direction) = self.pending_direction.take() {
+                    self.current_direction = direction;
+                }
+            }
+        } else if self.ticks_until_think == 0 {
+            self.ticks_until_think = self.think_interval_ticks;
+            let desired = decide(view, self.difficulty, &mut self.wander_seed);
+            if self.difficulty.reaction_delay_ticks == 0 {
+                self.current_direction = desired;
+            } else {
+                self.pending_direction = Some(desired);
+                self.pending_delay = self.difficulty.reaction_delay_ticks;
+            }
+        }
+
+        if self.ticks_until_think > 0 {
+            self.ticks_until_think -= 1;
+        }
+
+        self.current_direction
+    }
+}
+
+/// Chooses a movement direction from a bot view.
+#[must_use]
+pub fn decide(view: &BotView, difficulty: Difficulty, seed: &mut u64) -> Vec2 {
+    let Some(me) = &view.self_cell else {
+        return Vec2::ZERO;
+    };
+
+    if should_wander(difficulty.wander_chance, seed) {
+        return wander(seed);
+    }
+
+    let edge = edge_avoidance(me.pos, &view.world, difficulty.edge_margin);
+    if edge.length_squared() > 0.0 {
+        return edge.normalized_or_zero();
+    }
+
+    if let Some(threat) = nearest_threat(me, &view.cells, difficulty.flee_mass_ratio) {
+        let away = (me.pos - threat.pos).normalized_or_zero();
+        return apply_noise(away, difficulty.aim_noise_radians, seed).normalized_or_zero();
+    }
+
+    if let Some(prey) = best_prey(me, &view.cells, difficulty.chase_mass_ratio) {
+        let toward = (prey.pos - me.pos).normalized_or_zero();
+        return apply_noise(toward, difficulty.aim_noise_radians, seed).normalized_or_zero();
+    }
+
+    if let Some(food) = nearest_food(me.pos, &view.food) {
+        let toward = (food.pos - me.pos).normalized_or_zero();
+        return apply_noise(toward, difficulty.aim_noise_radians, seed).normalized_or_zero();
+    }
+
+    wander(seed)
+}
+
+fn nearest_threat<'a>(
+    me: &CellState,
+    cells: &'a [CellState],
+    flee_mass_ratio: f32,
+) -> Option<&'a CellState> {
+    cells
+        .iter()
+        .filter(|other| other.mass >= me.mass * flee_mass_ratio)
+        .min_by(|left, right| distance_cmp(me.pos, left.pos, right.pos))
+}
+
+fn best_prey<'a>(
+    me: &CellState,
+    cells: &'a [CellState],
+    chase_mass_ratio: f32,
+) -> Option<&'a CellState> {
+    cells
+        .iter()
+        .filter(|other| me.mass >= other.mass * chase_mass_ratio)
+        .min_by(|left, right| distance_cmp(me.pos, left.pos, right.pos))
+}
+
+fn nearest_food(pos: Vec2, food: &[FoodState]) -> Option<&FoodState> {
+    food.iter()
+        .min_by(|left, right| distance_cmp(pos, left.pos, right.pos))
+}
+
+fn distance_cmp(origin: Vec2, left: Vec2, right: Vec2) -> std::cmp::Ordering {
+    (left - origin)
+        .length_squared()
+        .total_cmp(&(right - origin).length_squared())
+}
+
+fn edge_avoidance(pos: Vec2, world: &WorldConfig, margin: f32) -> Vec2 {
+    let mut direction = Vec2::ZERO;
+    if pos.x - world.bounds_min.x < margin {
+        direction.x += 1.0;
+    }
+    if world.bounds_max.x - pos.x < margin {
+        direction.x -= 1.0;
+    }
+    if pos.y - world.bounds_min.y < margin {
+        direction.y += 1.0;
+    }
+    if world.bounds_max.y - pos.y < margin {
+        direction.y -= 1.0;
+    }
+    direction
+}
+
+fn should_wander(chance: f32, seed: &mut u64) -> bool {
+    unit_f32(seed) < chance.clamp(0.0, 1.0)
+}
+
+fn wander(seed: &mut u64) -> Vec2 {
+    let angle = unit_f32(seed) * std::f32::consts::TAU;
+    Vec2::new(angle.cos(), angle.sin())
+}
+
+fn apply_noise(direction: Vec2, radians: f32, seed: &mut u64) -> Vec2 {
+    if direction.length_squared() <= f32::EPSILON || radians <= 0.0 {
+        return direction;
+    }
+    let offset = (unit_f32(seed) * 2.0 - 1.0) * radians;
+    let (sin, cos) = offset.sin_cos();
+    Vec2::new(
+        direction.x * cos - direction.y * sin,
+        direction.x * sin + direction.y * cos,
+    )
+}
+
+fn unit_f32(seed: &mut u64) -> f32 {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let bits = (*seed >> 40) as u32;
+    (bits as f32) / ((1u32 << 24) as f32)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::DEFAULT_THINK_RATE_HZ;
+    use super::{BotBrain, BotView, Difficulty, decide, perceive};
+    use cell::{CellState, Color, FoodState, SimConfig, SlotId, Vec2, World, WorldConfig};
+    use protocol::{CellId, FoodId};
+
+    fn test_world_config() -> WorldConfig {
+        WorldConfig {
+            bounds_min: Vec2::new(-1000.0, -1000.0),
+            bounds_max: Vec2::new(1000.0, 1000.0),
+            ..WorldConfig::default()
+        }
+    }
+
+    fn cell(id: u64, slot: u32, pos: Vec2, mass: f32) -> CellState {
+        let cfg = SimConfig {
+            world: test_world_config(),
+            ..SimConfig::default()
+        };
+        CellState {
+            id: CellId(id),
+            slot_id: SlotId(slot),
+            name: format!("c{id}"),
+            color: Color::new(1, 2, 3),
+            pos,
+            vel: Vec2::ZERO,
+            mass,
+            radius: cell::radius_for_mass(mass, &cfg),
+            alive: true,
+        }
+    }
+
+    fn food(id: u64, pos: Vec2) -> FoodState {
+        FoodState {
+            id: FoodId(id),
+            pos,
+            mass: 1.0,
+            radius: 5.0,
+        }
+    }
+
+    fn view(me: CellState, cells: Vec<CellState>, food: Vec<FoodState>) -> BotView {
+        BotView {
+            world: test_world_config(),
+            slot_id: me.slot_id,
+            self_cell: Some(me),
+            cells,
+            food,
+        }
+    }
 
     #[test]
     fn bots_think_slower_than_the_tick_rate() {
-        assert_eq!(DEFAULT_THINK_RATE_HZ, 5);
+        assert_eq!(super::DEFAULT_THINK_RATE_HZ, 5);
+    }
+
+    #[test]
+    fn flees_from_larger_threat() {
+        let me = cell(1, 1, Vec2::new(0.0, 0.0), 10.0);
+        let threat = cell(2, 2, Vec2::new(100.0, 0.0), 20.0);
+        let food_nearby = food(1, Vec2::new(-50.0, 0.0));
+        let dir = decide(
+            &view(me, vec![threat], vec![food_nearby]),
+            Difficulty {
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::medium()
+            },
+            &mut 1,
+        );
+        assert!(dir.x < -0.5, "expected to flee left, got {dir:?}");
+    }
+
+    #[test]
+    fn chases_smaller_prey() {
+        let me = cell(1, 1, Vec2::new(0.0, 0.0), 20.0);
+        let prey = cell(2, 2, Vec2::new(120.0, 0.0), 10.0);
+        let dir = decide(
+            &view(me, vec![prey], Vec::new()),
+            Difficulty {
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::medium()
+            },
+            &mut 1,
+        );
+        assert!(dir.x > 0.5, "expected to chase right, got {dir:?}");
+    }
+
+    #[test]
+    fn seeks_nearest_food_when_alone() {
+        let me = cell(1, 1, Vec2::new(0.0, 0.0), 10.0);
+        let dir = decide(
+            &view(
+                me,
+                Vec::new(),
+                vec![
+                    food(1, Vec2::new(0.0, 80.0)),
+                    food(2, Vec2::new(500.0, 0.0)),
+                ],
+            ),
+            Difficulty {
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::medium()
+            },
+            &mut 1,
+        );
+        assert!(dir.y > 0.5, "expected to seek upward food, got {dir:?}");
+    }
+
+    #[test]
+    fn avoids_world_edges() {
+        let me = cell(1, 1, Vec2::new(-980.0, 0.0), 10.0);
+        let dir = decide(
+            &view(me, Vec::new(), vec![food(1, Vec2::new(-990.0, 0.0))]),
+            Difficulty {
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                edge_margin: 100.0,
+                ..Difficulty::medium()
+            },
+            &mut 1,
+        );
+        assert!(
+            dir.x > 0.5,
+            "expected to steer away from left edge, got {dir:?}"
+        );
+    }
+
+    #[test]
+    fn brain_applies_reaction_delay() {
+        let mut brain = BotBrain::new(
+            Difficulty {
+                reaction_delay_ticks: 2,
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::medium()
+            },
+            30,
+            1,
+        );
+        let v = view(
+            cell(1, 1, Vec2::ZERO, 10.0),
+            Vec::new(),
+            vec![food(1, Vec2::new(100.0, 0.0))],
+        );
+        let first = brain.tick(&v);
+        assert_eq!(first, Vec2::ZERO, "decision should be delayed");
+        let second = brain.tick(&v);
+        assert_eq!(second, Vec2::ZERO, "still within delay window");
+        let third = brain.tick(&v);
+        assert!(
+            third.x > 0.5,
+            "delayed decision should apply, got {third:?}"
+        );
+    }
+
+    #[test]
+    fn perceive_collects_local_view() {
+        let mut world = World::new(
+            SimConfig {
+                world: test_world_config(),
+                ..SimConfig::default()
+            },
+            7,
+        )
+        .expect("world");
+        let slot = world
+            .add_player("bot".to_owned(), Color::new(1, 2, 3))
+            .expect("slot");
+        let view = perceive(&world, slot, 500.0);
+        assert_eq!(view.slot_id, slot);
+        assert!(view.self_cell.is_some());
     }
 }
