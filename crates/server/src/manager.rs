@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::Sender;
 use protocol::{Color, ErrorCode, PlayerId, RoomId, SlotId};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use crate::config::ServerConfig;
 use crate::metrics::Metrics;
@@ -97,6 +97,7 @@ pub struct RoomManager {
     metrics: Arc<Metrics>,
     workers: WorkerPool,
     inner: Mutex<ManagerInner>,
+    join_lock: AsyncMutex<()>,
     next_player_id: AtomicU64,
 }
 
@@ -115,6 +116,7 @@ impl RoomManager {
                 next_room_id: 1,
                 next_seed: 0x5eed_1234_abcd_0001,
             }),
+            join_lock: AsyncMutex::new(()),
             next_player_id: AtomicU64::new(1),
         }
     }
@@ -165,6 +167,9 @@ impl RoomManager {
                 .await;
         }
 
+        // Serialize the find-or-create decision so a burst of simultaneous
+        // quick joins does not create one room per client.
+        let _join_guard = self.join_lock.lock().await;
         let candidates = {
             let mut inner = self
                 .inner

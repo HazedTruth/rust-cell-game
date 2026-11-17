@@ -11,7 +11,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use serde::{Deserialize, Serialize};
 
 /// Version of the logical message protocol.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Version of the shared content and tuning data.
 pub const CONTENT_VERSION: u16 = 1;
@@ -279,6 +279,69 @@ impl Color {
     }
 }
 
+/// Bot behavior preset chosen by server configuration or a lobby host.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotDifficulty {
+    /// Slow reactions, noisy aim, and short perception.
+    Easy,
+    /// Default room-fill behavior.
+    #[default]
+    Normal,
+    /// Fast reactions and aggressive target selection.
+    Hard,
+    /// Maximum reaction speed, aim accuracy, and perception.
+    Expert,
+}
+
+impl BotDifficulty {
+    /// All presets in increasing difficulty order.
+    pub const ALL: [Self; 4] = [Self::Easy, Self::Normal, Self::Hard, Self::Expert];
+
+    /// Short human-readable label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Easy => "Easy",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+            Self::Expert => "Expert",
+        }
+    }
+
+    /// Returns the next preset, wrapping from Expert back to Easy.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Easy => Self::Normal,
+            Self::Normal => Self::Hard,
+            Self::Hard => Self::Expert,
+            Self::Expert => Self::Easy,
+        }
+    }
+}
+
+impl fmt::Display for BotDifficulty {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.label())
+    }
+}
+
+impl std::str::FromStr for BotDifficulty {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "easy" => Ok(Self::Easy),
+            "normal" | "medium" => Ok(Self::Normal),
+            "hard" => Ok(Self::Hard),
+            "expert" => Ok(Self::Expert),
+            other => Err(format!(
+                "unknown bot difficulty {other:?}; expected easy, normal, hard, or expert"
+            )),
+        }
+    }
+}
+
 /// Game type hosted by a room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameKind {
@@ -429,6 +492,8 @@ pub enum LobbyRequest {
         human_only: bool,
         /// Maximum players.
         max_players: u16,
+        /// Bot behavior preset for the resulting room.
+        bot_difficulty: BotDifficulty,
     },
     /// Join a public lobby by ID.
     Join {
@@ -614,6 +679,8 @@ pub struct LobbySummary {
     pub visibility: Visibility,
     /// Whether bots are disabled.
     pub human_only: bool,
+    /// Bot behavior preset for the resulting room.
+    pub bot_difficulty: BotDifficulty,
     /// Current player count.
     pub players: u16,
     /// Maximum players.
@@ -652,6 +719,8 @@ pub struct LobbyStateData {
     pub visibility: Visibility,
     /// Whether bots are disabled.
     pub human_only: bool,
+    /// Bot behavior preset for the resulting room.
+    pub bot_difficulty: BotDifficulty,
     /// Maximum players.
     pub max_players: u16,
     /// Whether the lobby is in progress.
@@ -695,8 +764,8 @@ pub type SlotInputs = BTreeMap<SlotId, Vec2>;
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientCodec, ClientMessage, CodecError, CodecId, Color, FrameKind, GameKind, JoinRequest,
-        JsonCodec, ServerCodec, ServerMessage, Vec2,
+        BotDifficulty, ClientCodec, ClientMessage, CodecError, CodecId, Color, FrameKind, GameKind,
+        JoinRequest, JsonCodec, LobbyRequest, ServerCodec, ServerMessage, Vec2, Visibility,
     };
 
     #[test]
@@ -824,5 +893,27 @@ mod tests {
         let codec = JsonCodec;
         let error = ServerCodec::decode(&codec, b"{not json}").expect_err("json should fail");
         assert!(matches!(error, CodecError::Decode(_)));
+    }
+    #[test]
+    fn bot_difficulty_round_trips_and_cycles() {
+        let codec = JsonCodec;
+        for difficulty in BotDifficulty::ALL {
+            let message = ClientMessage::Lobby(LobbyRequest::Create {
+                name: "lobby".to_owned(),
+                visibility: Visibility::Public,
+                human_only: false,
+                max_players: 4,
+                bot_difficulty: difficulty,
+            });
+            let bytes = ClientCodec::encode(&codec, &message).expect("lobby create should encode");
+            assert_eq!(
+                ServerCodec::decode(&codec, &bytes).expect("lobby create should decode"),
+                message
+            );
+        }
+        assert_eq!(BotDifficulty::Easy.next(), BotDifficulty::Normal);
+        assert_eq!(BotDifficulty::Expert.next(), BotDifficulty::Easy);
+        assert_eq!("expert".parse(), Ok(BotDifficulty::Expert));
+        assert_eq!("medium".parse(), Ok(BotDifficulty::Normal));
     }
 }

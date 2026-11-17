@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use bot::{BotBrain, Difficulty, perceive};
+use bot::{BotBrain, Latency, perceive};
 use cell::{SlotState, World};
 use crossbeam_channel::Sender;
 use protocol::{
-    CodecId, Color, ErrorCode, GameKind, JsonCodec, PlayerId, RoomId, ServerCodec, ServerMessage,
-    SlotId, SlotInputs, Tick, Vec2,
+    BotDifficulty, CodecId, Color, ErrorCode, GameKind, JsonCodec, PlayerId, RoomId, ServerCodec,
+    ServerMessage, SlotId, SlotInputs, Tick, Vec2,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use tokio::sync::{mpsc, oneshot};
@@ -143,6 +143,8 @@ pub struct RoomOptions {
     pub human_only: bool,
     /// Game hosted by the room.
     pub game: GameKind,
+    /// Bot preset override; `None` uses the server default.
+    pub bot_difficulty: Option<BotDifficulty>,
 }
 
 impl Default for RoomOptions {
@@ -150,6 +152,7 @@ impl Default for RoomOptions {
         Self {
             human_only: false,
             game: GameKind::Cell,
+            bot_difficulty: None,
         }
     }
 }
@@ -158,6 +161,8 @@ impl Default for RoomOptions {
 pub struct Room {
     id: RoomId,
     options: RoomOptions,
+    bot_difficulty: BotDifficulty,
+    bot_latency: Latency,
     config: Arc<ServerConfig>,
     metrics: Arc<Metrics>,
     rng: StdRng,
@@ -198,6 +203,8 @@ impl Room {
         options: RoomOptions,
     ) -> Result<Self, cell::ConfigError> {
         let world = World::new(config.sim.clone(), seed)?;
+        let bot_difficulty = options.bot_difficulty.unwrap_or(config.bot_difficulty);
+        let bot_latency = config.bot_latency();
         let now = Instant::now();
         let bot_fill_due = if config.bot_fill_target > 0 && !options.human_only {
             Some(now + config.bot_fill_delay)
@@ -207,6 +214,8 @@ impl Room {
         Ok(Self {
             id,
             options,
+            bot_difficulty,
+            bot_latency,
             config,
             metrics,
             rng: StdRng::seed_from_u64(seed ^ 0xB07_5EED_1234_5678),
@@ -596,11 +605,7 @@ impl Room {
     }
 
     fn convert_grace_slot_to_bot(&mut self, slot_id: SlotId, now: Instant) {
-        let brain = BotBrain::new(
-            Difficulty::medium(),
-            bot::DEFAULT_THINK_RATE_HZ,
-            self.rng.r#gen(),
-        );
+        let brain = self.new_bot_brain();
         let Some(slot) = self.slots.get_mut(&slot_id) else {
             return;
         };
@@ -659,11 +664,7 @@ impl Room {
             let Some(slot_id) = self.world.add_player(name, color) else {
                 break;
             };
-            let brain = BotBrain::new(
-                Difficulty::medium(),
-                bot::DEFAULT_THINK_RATE_HZ,
-                self.rng.r#gen(),
-            );
+            let brain = self.new_bot_brain();
             let token = self.generate_token(slot_id);
             self.tokens.insert(token.clone(), slot_id);
             self.slots.insert(
@@ -681,17 +682,29 @@ impl Room {
         }
     }
 
+    fn new_bot_brain(&mut self) -> BotBrain {
+        BotBrain::with_latency(
+            self.bot_difficulty.into(),
+            bot::DEFAULT_THINK_RATE_HZ,
+            self.rng.r#gen(),
+            self.bot_latency,
+        )
+    }
+
     fn run_bots(&mut self) {
         let slot_ids: Vec<SlotId> = self.slots.keys().copied().collect();
         for slot_id in slot_ids {
-            let is_bot = self
-                .slots
-                .get(&slot_id)
-                .is_some_and(|slot| matches!(slot.control, Control::Bot(_)));
-            if !is_bot {
+            let radius = self.slots.get(&slot_id).and_then(|slot| {
+                if let Control::Bot(bot) = &slot.control {
+                    Some(bot.brain.difficulty().perception_radius)
+                } else {
+                    None
+                }
+            });
+            let Some(radius) = radius else {
                 continue;
-            }
-            let view = perceive(&self.world, slot_id, self.config.sim.grid_cell_size * 4.0);
+            };
+            let view = perceive(&self.world, slot_id, radius);
             let direction = if let Some(slot) = self.slots.get_mut(&slot_id) {
                 if let Control::Bot(bot) = &mut slot.control {
                     bot.brain.tick(&view)
@@ -1361,6 +1374,31 @@ mod tests {
         assert_eq!(room.bot_count(), 3);
         assert_eq!(room.world.slot_count(), 3);
         assert!(metrics.render().contains("cellgame_active_bots 3"));
+    }
+
+    #[test]
+    fn room_applies_bot_difficulty_override_and_latency() {
+        let mut config = ServerConfig::for_tests();
+        config.bot_fill_target = 1;
+        config.bot_input_latency_ms = 100;
+        let (mut room, _tx, _metrics) = test_room_with(
+            config,
+            RoomOptions {
+                bot_difficulty: Some(BotDifficulty::Expert),
+                ..RoomOptions::default()
+            },
+        );
+        fill_bots(&mut room);
+        let bot = room.slots.values().find_map(|slot| {
+            if let Control::Bot(bot) = &slot.control {
+                Some(bot)
+            } else {
+                None
+            }
+        });
+        let bot = bot.expect("bot slot");
+        assert_eq!(bot.brain.difficulty(), bot::Difficulty::expert());
+        assert_eq!(bot.brain.latency().input_delay_ticks, 3);
     }
 
     #[test]

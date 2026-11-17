@@ -5,8 +5,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use protocol::{
-    Color, ErrorCode, GameKind, JsonCodec, LobbyId, LobbyMember, LobbyStateData, LobbySummary,
-    PlayerId, ServerCodec, ServerMessage, Visibility,
+    BotDifficulty, Color, ErrorCode, GameKind, JsonCodec, LobbyId, LobbyMember, LobbyStateData,
+    LobbySummary, PlayerId, ServerCodec, ServerMessage, Visibility,
 };
 use tokio::sync::mpsc;
 
@@ -133,6 +133,7 @@ struct Lobby {
     name: String,
     visibility: Visibility,
     human_only: bool,
+    bot_difficulty: BotDifficulty,
     max_players: u16,
     game: GameKind,
     in_progress: bool,
@@ -160,6 +161,7 @@ impl Lobby {
             game: self.game,
             visibility: self.visibility,
             human_only: self.human_only,
+            bot_difficulty: self.bot_difficulty,
             max_players: self.max_players,
             in_progress: self.in_progress,
             members,
@@ -173,6 +175,7 @@ impl Lobby {
             game: self.game,
             visibility: self.visibility,
             human_only: self.human_only,
+            bot_difficulty: self.bot_difficulty,
             players: u16::try_from(self.members.len()).unwrap_or(u16::MAX),
             max_players: self.max_players,
             in_progress: self.in_progress,
@@ -239,6 +242,7 @@ impl LobbyManager {
         visibility: Visibility,
         human_only: bool,
         max_players: u16,
+        bot_difficulty: BotDifficulty,
     ) -> Result<LobbyMembership, LobbyFailure> {
         let name =
             validate_lobby_name(&name, self.config.max_name_chars).ok_or(LobbyFailure::Invalid)?;
@@ -283,6 +287,7 @@ impl LobbyManager {
             name,
             visibility,
             human_only,
+            bot_difficulty,
             max_players,
             game: GameKind::Cell,
             in_progress: false,
@@ -294,7 +299,14 @@ impl LobbyManager {
         if let Some(lobby) = inner.lobbies.get(&id) {
             broadcast_lobby_state(lobby, &self.metrics);
         }
-        tracing::info!(%id, visibility = ?visibility, max_players, human_only, "lobby created");
+        tracing::info!(
+            %id,
+            visibility = ?visibility,
+            max_players,
+            human_only,
+            bot_difficulty = %bot_difficulty,
+            "lobby created"
+        );
         Ok(LobbyMembership {
             lobby_id: id,
             player_id: player.player_id,
@@ -430,7 +442,7 @@ impl LobbyManager {
 
     /// Starts a lobby as host, requiring every guest to be ready.
     pub async fn start(&self, lobby_id: LobbyId, player_id: PlayerId) -> Result<(), LobbyFailure> {
-        let (members, human_only, game) = {
+        let (members, human_only, game, bot_difficulty) = {
             let mut inner = self.lock();
             let lobby = inner
                 .lobbies
@@ -464,13 +476,14 @@ impl LobbyManager {
                     outbound: member.outbound.clone(),
                 })
                 .collect::<Vec<_>>();
-            (members, lobby.human_only, lobby.game)
+            (members, lobby.human_only, lobby.game, lobby.bot_difficulty)
         };
 
-        let room_id = match self
-            .rooms
-            .create_lobby_room(RoomOptions { human_only, game })
-        {
+        let room_id = match self.rooms.create_lobby_room(RoomOptions {
+            human_only,
+            game,
+            bot_difficulty: Some(bot_difficulty),
+        }) {
             Ok(room_id) => room_id,
             Err(_) => {
                 self.revert_start(lobby_id);
@@ -521,6 +534,7 @@ impl LobbyManager {
             %room_id,
             players = lobby.members.len(),
             human_only,
+            bot_difficulty = %bot_difficulty,
             "lobby started"
         );
 

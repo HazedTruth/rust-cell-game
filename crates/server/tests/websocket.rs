@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ClientCodec, ClientMessage, CodecId, Color, ErrorCode, FoodId, FoodState, JoinRequest,
-    JsonCodec, LobbyRequest, LobbyStateData, LobbySummary, PlayerId, RoomId, ServerMessage, SlotId,
-    Vec2, Visibility,
+    BotDifficulty, ClientCodec, ClientMessage, CodecId, Color, ErrorCode, FoodId, FoodState,
+    JoinRequest, JsonCodec, LobbyRequest, LobbyStateData, LobbySummary, PlayerId, RoomId,
+    ServerMessage, SlotId, Vec2, Visibility,
 };
 use server::{ServerConfig, ServerHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -225,6 +225,7 @@ async fn create_lobby(
             visibility,
             human_only,
             max_players,
+            bot_difficulty: BotDifficulty::Normal,
         }),
     )
     .await;
@@ -533,6 +534,7 @@ async fn health_and_metrics_endpoints_report_room_state() {
     assert!(metrics.contains("cellgame_ticks_total"));
 
     drop(client);
+    wait_for_metrics(&server, "cellgame_outbound_queue_depth 0").await;
     server.shutdown().await;
 }
 

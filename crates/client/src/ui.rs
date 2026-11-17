@@ -641,19 +641,21 @@ fn update_lobby_browser(
                     "bots allowed"
                 };
                 value.push_str(&format!(
-                    "{marker} {}. {}   {}/{}   {}\n",
+                    "{marker} {}. {}   {}/{}   {}   bots {}\n",
                     index + 1,
                     lobby.name,
                     lobby.players,
                     lobby.max_players,
-                    mode
+                    mode,
+                    lobby.bot_difficulty
                 ));
             }
         }
         value.push_str(&format!(
-            "\nNew lobby: {} player capacity, human-only {}",
+            "\nNew lobby: {} player capacity, human-only {}, bots {}",
             data.max_players,
-            if data.human_only { "on" } else { "off" }
+            if data.human_only { "on" } else { "off" },
+            data.bot_difficulty
         ));
         if data.entering_code {
             value.push_str(&format!(
@@ -721,6 +723,9 @@ fn lobby_browser_input(
     if keys.just_pressed(KeyCode::KeyH) {
         data.human_only = !data.human_only;
     }
+    if keys.just_pressed(KeyCode::KeyD) {
+        data.bot_difficulty = data.bot_difficulty.next();
+    }
     if keys.just_pressed(KeyCode::Minus) {
         data.max_players = data.max_players.saturating_sub(1).max(1);
     }
@@ -777,6 +782,7 @@ fn send_create(
         visibility,
         human_only: data.human_only,
         max_players: data.max_players,
+        bot_difficulty: data.bot_difficulty,
     }));
     status.text = "Creating lobby ...".to_owned();
     status.is_error = false;
@@ -801,12 +807,13 @@ fn update_lobby_room(
                     Visibility::Private => "private",
                 };
                 let mut value = format!(
-                    "{}   [{visibility}]\nCode: {}   Game: Cell   Players: {}/{}\nHuman-only: {}\n\nMembers:\n",
+                    "{}   [{visibility}]\nCode: {}   Game: Cell   Players: {}/{}\nHuman-only: {}   Bots: {}\n\nMembers:\n",
                     lobby.name,
                     lobby.code,
                     lobby.members.len(),
                     lobby.max_players,
-                    if lobby.human_only { "yes" } else { "no" }
+                    if lobby.human_only { "yes" } else { "no" },
+                    lobby.bot_difficulty
                 );
                 for member in &lobby.members {
                     let marker = if member.player_id == lobby.self_id { ">" } else { " " };

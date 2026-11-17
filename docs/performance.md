@@ -61,6 +61,8 @@ These targets are provisional and must be measured in Phase 2. If 50 players can
 
 Phase 2 measurement (release build, 13th Gen Intel i9-13900K) revised the provisional 50-player JSON budget: snapshots measured 9.3 KiB and 280 KiB/s per client. The revised local-MVP budget is <=10 KiB and <=300 KiB/s at a 50-player cap. Tick cost remains well inside budget (0.650 ms average, 2 ms p99). The binary codec is prioritized before public-scale rooms. See [the Phase 2 load report](reports/phase2-load.json).
 
+Phase 6 measurement (release build, same host) ran a 50-player JSON room with 200 food and a 5 s keyframe interval: snapshots averaged 5.3 KiB and 155 KiB/s per client at 29.85 snapshots/s, with p95 join latency 46 ms and p95 RTT 24 ms. A 200-client swarm split across four 50-player rooms sustained 29.83 snapshots/s and 168.5 KiB/s per client. Five 10-player rooms sustained 29.85 snapshots/s and 56.6 KiB/s per client. Maximum room tick duration was 2.30 ms and maximum tick lateness 0.20 ms; no snapshots were dropped and no client reported an error or disconnect. The 50-player JSON cap remains reasonable. See [the Phase 6 load report](reports/phase6-load.md).
+
 ### Post-Binary
 
 | Metric | Target |

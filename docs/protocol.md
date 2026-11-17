@@ -64,7 +64,7 @@ Rules:
 
 ## Versioning
 
-- `PROTOCOL_VERSION` is a single integer for the MVP.
+- `PROTOCOL_VERSION` is a single integer for the MVP. The current version is `3`; version 3 added `bot_difficulty` to lobby create, summary, and state messages.
 - `CONTENT_VERSION` identifies cell tuning and, later, game content.
 - `Hello` includes both versions and the codec ID.
 - The server rejects incompatible versions with `Error { code: VersionMismatch, ... }`.
@@ -112,6 +112,7 @@ enum LobbyRequest {
         visibility: Visibility,
         human_only: bool,
         max_players: u16,
+        bot_difficulty: BotDifficulty,
     },
     Join { lobby_id: LobbyId },
     JoinByCode { code: String },
@@ -237,6 +238,7 @@ struct LobbySummary {
     human_only: bool,
     players: u16,
     max_players: u16,
+    bot_difficulty: BotDifficulty,
     in_progress: bool,
 }
 
@@ -249,10 +251,20 @@ struct LobbyState {
     visibility: Visibility,
     human_only: bool,
     max_players: u16,
+    bot_difficulty: BotDifficulty,
     in_progress: bool,
     members: Vec<LobbyMember>,
 }
+
+enum BotDifficulty {
+    Easy,
+    Normal,
+    Hard,
+    Expert,
+}
 ```
+
+`BotDifficulty` selects the server bot preset for rooms started from a lobby or quick join. Lobbies default to `Normal`; `Medium` is accepted as an alias for `Normal` when parsing configuration or text.
 
 ## Snapshot Strategy
 
@@ -363,6 +375,19 @@ Initial limits, configurable:
 | Outbound queue | Bounded; drop stale snapshots and force keyframe on overflow |
 
 All limits are enforced server-side. Rate-limit violations may be dropped or may close the connection for repeated abuse.
+
+## JSON Capacity and Measured Load
+
+The JSON full-snapshot format is the MVP bottleneck. Phase 6 measured the local release profile with 50 human-like swarm clients per room, 200 food, 30 Hz snapshots, and a 5 s keyframe interval. The 50-player room delivered about 180-263 KiB/s of snapshot bandwidth per client, 30 snapshots/s, and p95 RTT under 50 ms on localhost. A 200-client swarm across four rooms sustained 29.3 snapshots/s per client without message errors or disconnects. Five concurrent 10-player rooms sustained 29.8 snapshots/s per client.
+
+Practical limits:
+
+- Keep JSON rooms at or below 50 players.
+- Expect roughly 10 KiB snapshots at 50 players and a 300 KiB/s per-client budget.
+- Bound outbound queues and drop stale snapshots; a slow client must receive a keyframe rather than grow memory without limit.
+- Move to the binary codec before raising the room cap toward 100 players, shortening the keyframe interval, or adding AOI/delta cell compression.
+
+The measured load matrix and resource soak live in [reports/phase6-load.json](reports/phase6-load.json) and [reports/phase6-soak.json](reports/phase6-soak.json). The server enforces the room player cap from `CELLGAME_MAX_PLAYERS`; the phase 6 report records the tested 50-player configuration.
 
 ## JSON Example
 

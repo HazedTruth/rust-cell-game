@@ -1,0 +1,521 @@
+{
+  "generated_by": "crates/swarm/examples/load_report.rs",
+  "scenarios": {
+    "burst_100": {
+      "clients": 100,
+      "connected": 100,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 5.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 2,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 0,
+      "input_latency_ms": 0,
+      "join_latency_ms": {
+        "max": 51.09,
+        "p50": 47.46,
+        "p95": 50.76,
+        "p99": 51.06
+      },
+      "joined": 100,
+      "movement_pattern": "straight",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 64,
+          "room_id": 1
+        },
+        {
+          "clients": 36,
+          "room_id": 2
+        }
+      ],
+      "rtt_ms": {
+        "max": 23.7,
+        "p50": 0.28,
+        "p95": 22.47,
+        "p99": 23.66
+      },
+      "scenario": "burst",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 2.0,
+        "cellgame_connections_total": 100.0,
+        "cellgame_joins_total": 100.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 146068238.0,
+        "cellgame_outbound_messages_total": 16557.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 2.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 15000.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 200651.0,
+        "cellgame_tick_lateness_nanoseconds_total": 24617496.0,
+        "cellgame_tick_nanoseconds_count": 300.0,
+        "cellgame_tick_nanoseconds_max": 2303137.0,
+        "cellgame_tick_nanoseconds_sum": 238736255.0,
+        "cellgame_tick_nanoseconds_total": 238736255.0,
+        "cellgame_ticks_total": 300.0
+      },
+      "snapshot_bytes_average": 9461.217464788733,
+      "snapshot_frames_per_second": 29.89432363879899,
+      "snapshot_kib_per_second": 276.20771182563635,
+      "wall_seconds": 5.052144223
+    },
+    "json_room_50": {
+      "clients": 50,
+      "connected": 50,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 10.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 1,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 0,
+      "input_latency_ms": 0,
+      "join_latency_ms": {
+        "max": 46.47,
+        "p50": 44.61,
+        "p95": 46.3,
+        "p99": 46.47
+      },
+      "joined": 50,
+      "movement_pattern": "orbit",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 50,
+          "room_id": 1
+        }
+      ],
+      "rtt_ms": {
+        "max": 24.09,
+        "p50": 19.79,
+        "p95": 23.53,
+        "p99": 24.07
+      },
+      "scenario": "steady",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 1.0,
+        "cellgame_connections_total": 50.0,
+        "cellgame_joins_total": 50.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 84347520.0,
+        "cellgame_outbound_messages_total": 17295.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 1.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 15000.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 197697.0,
+        "cellgame_tick_lateness_nanoseconds_total": 24739575.0,
+        "cellgame_tick_nanoseconds_count": 300.0,
+        "cellgame_tick_nanoseconds_max": 1365738.0,
+        "cellgame_tick_nanoseconds_sum": 134393115.0,
+        "cellgame_tick_nanoseconds_total": 134393115.0,
+        "cellgame_ticks_total": 300.0
+      },
+      "snapshot_bytes_average": 5327.498281786941,
+      "snapshot_frames_per_second": 29.84646246133076,
+      "snapshot_kib_per_second": 155.28025144546686,
+      "wall_seconds": 10.047178777
+    },
+    "multi_room_5x10": {
+      "clients": 50,
+      "connected": 50,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 10.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 5,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 0,
+      "input_latency_ms": 0,
+      "join_latency_ms": {
+        "max": 46.62,
+        "p50": 44.92,
+        "p95": 46.5,
+        "p99": 46.62
+      },
+      "joined": 50,
+      "movement_pattern": "wander",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 10,
+          "room_id": 1
+        },
+        {
+          "clients": 10,
+          "room_id": 2
+        },
+        {
+          "clients": 10,
+          "room_id": 3
+        },
+        {
+          "clients": 10,
+          "room_id": 4
+        },
+        {
+          "clients": 10,
+          "room_id": 5
+        }
+      ],
+      "rtt_ms": {
+        "max": 22.8,
+        "p50": 0.3,
+        "p95": 22.75,
+        "p99": 22.79
+      },
+      "scenario": "multi_room",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 5.0,
+        "cellgame_connections_total": 50.0,
+        "cellgame_joins_total": 50.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 31622627.0,
+        "cellgame_outbound_messages_total": 15969.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 5.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 15000.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 157019.0,
+        "cellgame_tick_lateness_nanoseconds_total": 124283630.0,
+        "cellgame_tick_nanoseconds_count": 1500.0,
+        "cellgame_tick_nanoseconds_max": 302354.0,
+        "cellgame_tick_nanoseconds_sum": 97365474.0,
+        "cellgame_tick_nanoseconds_total": 97365474.0,
+        "cellgame_ticks_total": 1500.0
+      },
+      "snapshot_bytes_average": 1942.8680412371134,
+      "snapshot_frames_per_second": 29.846622994904497,
+      "snapshot_kib_per_second": 56.628955034817075,
+      "wall_seconds": 10.047894208
+    },
+    "ramp_100": {
+      "clients": 100,
+      "connected": 100,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 10.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 2,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 25,
+      "input_latency_ms": 30,
+      "join_latency_ms": {
+        "max": 57.68,
+        "p50": 42.26,
+        "p95": 45.01,
+        "p99": 57.47
+      },
+      "joined": 100,
+      "movement_pattern": "wander",
+      "protocol_version": 3,
+      "ramp_seconds": 10.0,
+      "rooms": [
+        {
+          "clients": 64,
+          "room_id": 1
+        },
+        {
+          "clients": 36,
+          "room_id": 2
+        }
+      ],
+      "rtt_ms": {
+        "max": 66.77,
+        "p50": 9.04,
+        "p95": 43.88,
+        "p99": 47.8
+      },
+      "scenario": "ramp",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 80.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 2.0,
+        "cellgame_connections_total": 100.0,
+        "cellgame_joins_total": 100.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 261152853.0,
+        "cellgame_outbound_messages_total": 32979.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 2.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 30006.0,
+        "cellgame_takeover_total": 80.0,
+        "cellgame_tick_lateness_nanoseconds_max": 197094.0,
+        "cellgame_tick_lateness_nanoseconds_total": 74406128.0,
+        "cellgame_tick_nanoseconds_count": 1006.0,
+        "cellgame_tick_nanoseconds_max": 2487282.0,
+        "cellgame_tick_nanoseconds_sum": 472981318.0,
+        "cellgame_tick_nanoseconds_total": 472981318.0,
+        "cellgame_ticks_total": 1006.0
+      },
+      "snapshot_bytes_average": 8586.237280550775,
+      "snapshot_frames_per_second": 29.794367740114495,
+      "snapshot_kib_per_second": 249.8256943755961,
+      "wall_seconds": 20.047083954
+    },
+    "smoke": {
+      "clients": 8,
+      "connected": 8,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 3.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 1,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 0,
+      "input_latency_ms": 0,
+      "join_latency_ms": {
+        "max": 44.16,
+        "p50": 43.93,
+        "p95": 44.16,
+        "p99": 44.16
+      },
+      "joined": 8,
+      "movement_pattern": "orbit",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 8,
+          "room_id": 1
+        }
+      ],
+      "rtt_ms": {
+        "max": 21.32,
+        "p50": 0.11,
+        "p95": 21.29,
+        "p99": 21.32
+      },
+      "scenario": "smoke",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 1.0,
+        "cellgame_connections_total": 8.0,
+        "cellgame_joins_total": 8.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 1254039.0,
+        "cellgame_outbound_messages_total": 793.0,
+        "cellgame_outbound_queue_depth": 0.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 1.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 720.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 203662.0,
+        "cellgame_tick_lateness_nanoseconds_total": 7621521.0,
+        "cellgame_tick_nanoseconds_count": 90.0,
+        "cellgame_tick_nanoseconds_max": 160514.0,
+        "cellgame_tick_nanoseconds_sum": 6486790.0,
+        "cellgame_tick_nanoseconds_total": 6486790.0,
+        "cellgame_ticks_total": 90.0
+      },
+      "snapshot_bytes_average": 1551.0963855421687,
+      "snapshot_frames_per_second": 30.17470441707194,
+      "snapshot_kib_per_second": 45.70690913683945,
+      "wall_seconds": 3.046123998
+    },
+    "steady_100": {
+      "clients": 100,
+      "connected": 100,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 15.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 2,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 0,
+      "input_latency_ms": 0,
+      "join_latency_ms": {
+        "max": 51.78,
+        "p50": 48.12,
+        "p95": 51.53,
+        "p99": 51.73
+      },
+      "joined": 100,
+      "movement_pattern": "orbit",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 64,
+          "room_id": 1
+        },
+        {
+          "clients": 36,
+          "room_id": 2
+        }
+      ],
+      "rtt_ms": {
+        "max": 50.86,
+        "p50": 16.11,
+        "p95": 50.18,
+        "p99": 50.69
+      },
+      "scenario": "steady",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 2.0,
+        "cellgame_connections_total": 100.0,
+        "cellgame_joins_total": 100.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 250491431.0,
+        "cellgame_outbound_messages_total": 50858.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 2.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 45000.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 198391.0,
+        "cellgame_tick_lateness_nanoseconds_total": 70341324.0,
+        "cellgame_tick_nanoseconds_count": 900.0,
+        "cellgame_tick_nanoseconds_max": 2184109.0,
+        "cellgame_tick_nanoseconds_sum": 407323028.0,
+        "cellgame_tick_nanoseconds_total": 407323028.0,
+        "cellgame_ticks_total": 900.0
+      },
+      "snapshot_bytes_average": 5315.141545454546,
+      "snapshot_frames_per_second": 29.830624329582047,
+      "snapshot_kib_per_second": 154.83788154395378,
+      "wall_seconds": 15.053615574
+    },
+    "swarm_200": {
+      "clients": 200,
+      "connected": 200,
+      "connection_success_ratio": 1.0,
+      "disconnects": 0,
+      "duration_seconds": 10.0,
+      "error_samples": [],
+      "errors": {},
+      "expected_rooms": 4,
+      "expected_rooms_met": true,
+      "input_jitter_ms": 30,
+      "input_latency_ms": 50,
+      "join_latency_ms": {
+        "max": 80.59,
+        "p50": 73.14,
+        "p95": 79.71,
+        "p99": 80.35
+      },
+      "joined": 200,
+      "movement_pattern": "orbit",
+      "protocol_version": 3,
+      "ramp_seconds": 0.0,
+      "rooms": [
+        {
+          "clients": 50,
+          "room_id": 1
+        },
+        {
+          "clients": 50,
+          "room_id": 2
+        },
+        {
+          "clients": 50,
+          "room_id": 3
+        },
+        {
+          "clients": 50,
+          "room_id": 4
+        }
+      ],
+      "rtt_ms": {
+        "max": 72.11,
+        "p50": 0.35,
+        "p95": 48.11,
+        "p99": 50.65
+      },
+      "scenario": "steady",
+      "server": "ws://127.0.0.1:3000/ws",
+      "server_metrics": {
+        "cellgame_active_bots": 0.0,
+        "cellgame_active_connections": 0.0,
+        "cellgame_active_lobbies": 0.0,
+        "cellgame_active_rooms": 4.0,
+        "cellgame_connections_total": 200.0,
+        "cellgame_joins_total": 200.0,
+        "cellgame_lobbies_closed_total": 0.0,
+        "cellgame_lobbies_created_total": 0.0,
+        "cellgame_lobby_joins_total": 0.0,
+        "cellgame_lobby_starts_total": 0.0,
+        "cellgame_outbound_bytes_total": 364350415.0,
+        "cellgame_outbound_messages_total": 69448.0,
+        "cellgame_outbound_queue_depth": 1.0,
+        "cellgame_reconnect_total": 0.0,
+        "cellgame_rooms_created_total": 4.0,
+        "cellgame_snapshots_dropped_total": 0.0,
+        "cellgame_snapshots_total": 60000.0,
+        "cellgame_takeover_total": 0.0,
+        "cellgame_tick_lateness_nanoseconds_max": 177044.0,
+        "cellgame_tick_lateness_nanoseconds_total": 87961838.0,
+        "cellgame_tick_nanoseconds_count": 1202.0,
+        "cellgame_tick_nanoseconds_max": 1756902.0,
+        "cellgame_tick_nanoseconds_sum": 579031776.0,
+        "cellgame_tick_nanoseconds_total": 579031776.0,
+        "cellgame_ticks_total": 1202.0
+      },
+      "snapshot_bytes_average": 5783.965137867015,
+      "snapshot_frames_per_second": 29.83180359522617,
+      "snapshot_kib_per_second": 168.5020624946133,
+      "wall_seconds": 10.082237417
+    }
+  }
+}

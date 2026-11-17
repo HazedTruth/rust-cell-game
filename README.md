@@ -124,7 +124,7 @@ Native rendering needs an X/Wayland display and a usable GPU. In a headless devc
 - `Enter` in the menu quick-joins a room.
 - `L` in the menu opens the lobby browser.
 - `A`/`D` changes the name and `Left`/`Right` changes the color in the menu.
-- In the lobby browser: `Up`/`Down` selects, `Enter` joins, `J` enters an invite code, `C`/`P` creates a public/private lobby, `H` toggles human-only, `-`/`=` changes capacity, and `R` refreshes.
+- In the lobby browser: `Up`/`Down` selects, `Enter` joins, `J` enters an invite code, `C`/`P` creates a public/private lobby, `H` toggles human-only, `D` cycles bot difficulty, `-`/`=` changes capacity, and `R` refreshes.
 - In a lobby: `R` toggles ready, `Enter` starts the game as host, and `Esc` leaves.
 - `WASD` or arrow keys move.
 - `Enter` respawns after death.
@@ -151,6 +151,13 @@ The server binds to `127.0.0.1:3000` by default. Override it with environment va
 | `CELLGAME_BIND` | `127.0.0.1:3000` | HTTP/WebSocket listen address |
 | `CELLGAME_WORKERS` | available CPUs, capped at 8 | Room worker threads |
 | `CELLGAME_MAX_ROOMS` | `32` | Maximum live rooms |
+| `CELLGAME_MAX_PLAYERS` | `50` | Per-room player cap |
+| `CELLGAME_BOT_FILL_TARGET` | `8` | Public room population target |
+| `CELLGAME_BOT_FILL_DELAY_MS` | `2000` | Delay before filling with bots |
+| `CELLGAME_BOT_DIFFICULTY` | `normal` | `easy`, `normal`/`medium`, `hard`, or `expert` |
+| `CELLGAME_BOT_PERCEPTION_LATENCY_MS` | `0` | Delayed bot perception |
+| `CELLGAME_BOT_INPUT_LATENCY_MS` | `0` | Delayed bot inputs |
+| `CELLGAME_BOT_JITTER_MS` | `0` | Random bot latency jitter |
 
 Endpoints:
 
@@ -162,6 +169,20 @@ The Phase 2 load report is generated with:
 
 ```bash
 cargo run --release -p server --example load_report
+```
+
+The Phase 6 swarm scenarios run headless clients against any server:
+
+```bash
+cargo run -p swarm -- steady --clients 100 --duration-seconds 15 --server ws://127.0.0.1:3000/ws
+cargo run -p swarm -- multi-room --clients 50 --expected-rooms 5 --server ws://127.0.0.1:3000/ws
+```
+
+Set `CELLGAME_REPORT=path.json` to write the report. The full in-process load matrix and 30-minute soak are generated with:
+
+```bash
+cargo run -p swarm --example load_report
+CELLGAME_SOAK_SECONDS=1800 cargo run -p swarm --example soak_report
 ```
 
 ## Browser Smoke Test

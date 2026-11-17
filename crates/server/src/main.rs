@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use protocol::BotDifficulty;
 use server::{ServerConfig, ServerHandle};
 
 #[tokio::main]
@@ -20,6 +21,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Ok(max_rooms) = std::env::var("CELLGAME_MAX_ROOMS") {
         config.max_rooms = max_rooms.parse()?;
+    }
+    if let Ok(max_players) = std::env::var("CELLGAME_MAX_PLAYERS") {
+        config.sim.world.max_players = max_players.parse()?;
+    }
+    if let Ok(bot_fill_target) = std::env::var("CELLGAME_BOT_FILL_TARGET") {
+        config.bot_fill_target = bot_fill_target.parse()?;
+    }
+    if let Ok(bot_fill_delay_ms) = std::env::var("CELLGAME_BOT_FILL_DELAY_MS") {
+        config.bot_fill_delay = std::time::Duration::from_millis(bot_fill_delay_ms.parse()?);
+    }
+    if let Ok(difficulty) = std::env::var("CELLGAME_BOT_DIFFICULTY") {
+        config.bot_difficulty = difficulty
+            .parse::<BotDifficulty>()
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+    }
+    if let Ok(perception_ms) = std::env::var("CELLGAME_BOT_PERCEPTION_LATENCY_MS") {
+        config.bot_perception_latency_ms = perception_ms.parse()?;
+    }
+    if let Ok(input_ms) = std::env::var("CELLGAME_BOT_INPUT_LATENCY_MS") {
+        config.bot_input_latency_ms = input_ms.parse()?;
+    }
+    if let Ok(jitter_ms) = std::env::var("CELLGAME_BOT_JITTER_MS") {
+        config.bot_jitter_ms = jitter_ms.parse()?;
     }
 
     let handle = ServerHandle::start(config).await?;

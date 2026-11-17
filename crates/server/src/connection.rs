@@ -115,6 +115,33 @@ struct Session {
     player_id: PlayerId,
 }
 
+struct OutboundQueue {
+    receiver: mpsc::Receiver<Outbound>,
+    metrics: Arc<Metrics>,
+}
+
+impl OutboundQueue {
+    fn new(receiver: mpsc::Receiver<Outbound>, metrics: Arc<Metrics>) -> Self {
+        Self { receiver, metrics }
+    }
+
+    async fn recv(&mut self) -> Option<Outbound> {
+        self.receiver.recv().await
+    }
+
+    fn record_dequeued(&self) {
+        self.metrics.record_queue_dequeued();
+    }
+}
+
+impl Drop for OutboundQueue {
+    fn drop(&mut self) {
+        while self.receiver.try_recv().is_ok() {
+            self.metrics.record_queue_dequeued();
+        }
+    }
+}
+
 enum InitialSession {
     Room(RoomSession, PlayerId),
     Lobby {
@@ -140,13 +167,14 @@ pub async fn handle_socket(
     metrics.connection_opened();
     let config = manager.config().clone();
     let (mut sink, mut stream) = socket.split();
-    let (outbound_tx, mut outbound_rx) = mpsc::channel(config.outbound_queue_capacity);
+    let (outbound_tx, outbound_rx) = mpsc::channel(config.outbound_queue_capacity);
 
     let writer_metrics = Arc::clone(&metrics);
     let mut writer = tokio::spawn(async move {
+        let mut queue = OutboundQueue::new(outbound_rx, writer_metrics);
         let mut failed = false;
-        while let Some(message) = outbound_rx.recv().await {
-            writer_metrics.record_queue_dequeued();
+        while let Some(message) = queue.recv().await {
+            queue.record_dequeued();
             if failed {
                 continue;
             }
@@ -496,7 +524,15 @@ async fn initial_session(
             visibility,
             human_only,
             max_players,
-        }) => match lobbies.create(player.clone(), name, visibility, human_only, max_players) {
+            bot_difficulty,
+        }) => match lobbies.create(
+            player.clone(),
+            name,
+            visibility,
+            human_only,
+            max_players,
+            bot_difficulty,
+        ) {
             Ok(membership) => Some(InitialSession::Lobby { player, membership }),
             Err(failure) => {
                 send_error(outbound, metrics, failure.code(), failure.message()).await;
@@ -645,6 +681,7 @@ async fn handle_lobby_message(
             visibility,
             human_only,
             max_players,
+            bot_difficulty,
         }) => {
             if membership.is_some() {
                 send_error(
@@ -655,7 +692,14 @@ async fn handle_lobby_message(
                 )
                 .await;
             } else {
-                match lobbies.create(player.clone(), name, visibility, human_only, max_players) {
+                match lobbies.create(
+                    player.clone(),
+                    name,
+                    visibility,
+                    human_only,
+                    max_players,
+                    bot_difficulty,
+                ) {
                     Ok(joined) => *membership = Some(joined),
                     Err(failure) => {
                         send_error(outbound, metrics, failure.code(), failure.message()).await;

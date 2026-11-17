@@ -3,9 +3,9 @@
 use bevy::prelude::*;
 use ewebsock::{Options, WsEvent, WsMessage, WsReceiver, WsSender};
 use protocol::{
-    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec, LobbyRequest,
-    LobbyStateData, LobbySummary, PROTOCOL_VERSION, PlayerId, RoomId, ServerMessage, SlotId, Tick,
-    WorldConfig,
+    BotDifficulty, CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec,
+    LobbyRequest, LobbyStateData, LobbySummary, PROTOCOL_VERSION, PlayerId, RoomId, ServerMessage,
+    SlotId, Tick, WorldConfig,
 };
 
 use crate::netcode::{NetWorld, Predictor};
@@ -56,6 +56,8 @@ pub struct LobbyData {
     pub human_only: bool,
     /// Capacity for newly created lobbies.
     pub max_players: u16,
+    /// Bot preset for newly created lobbies.
+    pub bot_difficulty: BotDifficulty,
 }
 
 impl Default for LobbyData {
@@ -68,6 +70,7 @@ impl Default for LobbyData {
             entering_code: false,
             human_only: false,
             max_players: 8,
+            bot_difficulty: BotDifficulty::Normal,
         }
     }
 }

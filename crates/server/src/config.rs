@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use cell::SimConfig;
+use protocol::BotDifficulty;
 
 /// Runtime configuration for the WebSocket server.
 #[derive(Debug, Clone)]
@@ -48,6 +49,14 @@ pub struct ServerConfig {
     pub bot_fill_target: usize,
     /// Delay before adding bots to a new or underfilled room.
     pub bot_fill_delay: Duration,
+    /// Bot behavior preset for rooms that do not override it.
+    pub bot_difficulty: BotDifficulty,
+    /// Simulated delay before bots perceive the world.
+    pub bot_perception_latency_ms: u64,
+    /// Simulated delay between a bot decision and its input.
+    pub bot_input_latency_ms: u64,
+    /// Maximum random latency jitter applied to each bot decision.
+    pub bot_jitter_ms: u64,
     /// Grace period before a disconnected human slot becomes bot-controlled.
     pub disconnect_grace: Duration,
     /// How long reconnect tokens remain valid after grace.
@@ -82,6 +91,10 @@ impl Default for ServerConfig {
             max_lobby_joins_per_second: 10,
             bot_fill_target: 8,
             bot_fill_delay: Duration::from_secs(2),
+            bot_difficulty: BotDifficulty::Normal,
+            bot_perception_latency_ms: 0,
+            bot_input_latency_ms: 0,
+            bot_jitter_ms: 0,
             disconnect_grace: Duration::from_secs(30),
             reconnect_token_ttl: Duration::from_secs(120),
         }
@@ -130,6 +143,17 @@ impl ServerConfig {
             return Err("timeouts must be positive".to_owned());
         }
         Ok(())
+    }
+
+    /// Converts the configured bot latency into simulation ticks.
+    #[must_use]
+    pub fn bot_latency(&self) -> bot::Latency {
+        bot::Latency::from_millis(
+            self.bot_perception_latency_ms,
+            self.bot_input_latency_ms,
+            self.bot_jitter_ms,
+            self.sim.world.tick_rate,
+        )
     }
 
     /// Creates a test-friendly configuration using a small world and no food.

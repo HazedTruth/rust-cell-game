@@ -3,8 +3,10 @@
 //! Bots consume a public simulation view and produce movement directions through
 //! the same input path as human players.
 
+use std::collections::VecDeque;
+
 use cell::{CellState, FoodState, SlotState, Vec2, World, WorldConfig};
-use protocol::SlotId;
+use protocol::{BotDifficulty, SlotId};
 
 /// Default decision rate for bots in hertz.
 pub const DEFAULT_THINK_RATE_HZ: u16 = 5;
@@ -72,12 +74,93 @@ impl Difficulty {
             edge_margin: 260.0,
         }
     }
+
+    /// Maximum reaction speed and perception.
+    #[must_use]
+    pub const fn expert() -> Self {
+        Self {
+            reaction_delay_ticks: 0,
+            aim_noise_radians: 0.03,
+            wander_chance: 0.01,
+            flee_mass_ratio: 1.20,
+            chase_mass_ratio: 1.12,
+            perception_radius: 1_400.0,
+            edge_margin: 300.0,
+        }
+    }
+
+    /// Default room-fill preset.
+    #[must_use]
+    pub const fn normal() -> Self {
+        Self::medium()
+    }
 }
 
 impl Default for Difficulty {
     fn default() -> Self {
-        Self::medium()
+        Self::normal()
     }
+}
+
+impl From<BotDifficulty> for Difficulty {
+    fn from(difficulty: BotDifficulty) -> Self {
+        match difficulty {
+            BotDifficulty::Easy => Self::easy(),
+            BotDifficulty::Normal => Self::normal(),
+            BotDifficulty::Hard => Self::hard(),
+            BotDifficulty::Expert => Self::expert(),
+        }
+    }
+}
+
+/// Simulated perception and input latency for a bot.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Latency {
+    /// Age of the perception snapshot used for a decision.
+    pub perception_delay_ticks: u32,
+    /// Extra delay applied between a decision and its movement input.
+    pub input_delay_ticks: u32,
+    /// Maximum random extra ticks added to each scheduled delay.
+    pub jitter_ticks: u32,
+}
+
+impl Latency {
+    /// No simulated latency.
+    pub const ZERO: Self = Self {
+        perception_delay_ticks: 0,
+        input_delay_ticks: 0,
+        jitter_ticks: 0,
+    };
+
+    /// Converts millisecond configuration into simulation ticks.
+    #[must_use]
+    pub fn from_millis(perception_ms: u64, input_ms: u64, jitter_ms: u64, tick_rate: u16) -> Self {
+        let tick_rate = tick_rate as u64;
+        if tick_rate == 0 {
+            return Self::ZERO;
+        }
+        let to_ticks = |ms: u64| {
+            let ticks = ms.saturating_mul(tick_rate).saturating_add(999) / 1_000;
+            u32::try_from(ticks).unwrap_or(u32::MAX)
+        };
+        Self {
+            perception_delay_ticks: to_ticks(perception_ms),
+            input_delay_ticks: to_ticks(input_ms),
+            jitter_ticks: to_ticks(jitter_ms),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingPerception {
+    due_tick: u64,
+    view: BotView,
+}
+
+#[derive(Debug, Clone)]
+struct PendingInput {
+    due_tick: u64,
+    direction: Vec2,
 }
 
 /// Public information a bot may use for decisions.
@@ -134,27 +217,44 @@ pub fn perceive(world: &World, slot_id: SlotId, radius: f32) -> BotView {
 #[derive(Debug, Clone)]
 pub struct BotBrain {
     difficulty: Difficulty,
+    latency: Latency,
     think_interval_ticks: u32,
     ticks_until_think: u32,
-    pending_delay: u32,
-    pending_direction: Option<Vec2>,
     current_direction: Vec2,
     wander_seed: u64,
+    latency_seed: u64,
+    tick_count: u64,
+    pending_perceptions: VecDeque<PendingPerception>,
+    pending_inputs: VecDeque<PendingInput>,
 }
 
 impl BotBrain {
     /// Creates a brain with the given difficulty and think rate.
     #[must_use]
     pub fn new(difficulty: Difficulty, think_rate_hz: u16, seed: u64) -> Self {
+        Self::with_latency(difficulty, think_rate_hz, seed, Latency::ZERO)
+    }
+
+    /// Creates a brain with simulated perception and input latency.
+    #[must_use]
+    pub fn with_latency(
+        difficulty: Difficulty,
+        think_rate_hz: u16,
+        seed: u64,
+        latency: Latency,
+    ) -> Self {
         let think_rate_hz = think_rate_hz.max(1);
         Self {
             difficulty,
+            latency,
             think_interval_ticks: (u32::from(cell::TICK_RATE_HZ) / u32::from(think_rate_hz)).max(1),
             ticks_until_think: 0,
-            pending_delay: 0,
-            pending_direction: None,
             current_direction: Vec2::ZERO,
             wander_seed: seed,
+            latency_seed: seed ^ 0x1a7e_11ce_5eed,
+            tick_count: 0,
+            pending_perceptions: VecDeque::new(),
+            pending_inputs: VecDeque::new(),
         }
     }
 
@@ -164,31 +264,58 @@ impl BotBrain {
         self.difficulty
     }
 
+    /// Simulated latency used by this brain.
+    #[must_use]
+    pub const fn latency(&self) -> Latency {
+        self.latency
+    }
+
     /// Advances one simulation tick and returns the movement direction to apply.
     pub fn tick(&mut self, view: &BotView) -> Vec2 {
         if view.self_cell.is_none() {
             self.current_direction = Vec2::ZERO;
-            self.pending_direction = None;
-            self.pending_delay = 0;
             self.ticks_until_think = 0;
+            self.pending_perceptions.clear();
+            self.pending_inputs.clear();
             return Vec2::ZERO;
         }
 
-        if self.pending_delay > 0 {
-            self.pending_delay -= 1;
-            if self.pending_delay == 0 {
-                if let Some(direction) = self.pending_direction.take() {
-                    self.current_direction = direction;
-                }
-            }
-        } else if self.ticks_until_think == 0 {
+        self.tick_count = self.tick_count.saturating_add(1);
+
+        while self
+            .pending_perceptions
+            .front()
+            .is_some_and(|pending| pending.due_tick <= self.tick_count)
+        {
+            let Some(pending) = self.pending_perceptions.pop_front() else {
+                break;
+            };
+            let desired = decide(&pending.view, self.difficulty, &mut self.wander_seed);
+            self.schedule_input(desired);
+        }
+
+        while self
+            .pending_inputs
+            .front()
+            .is_some_and(|pending| pending.due_tick <= self.tick_count)
+        {
+            let Some(pending) = self.pending_inputs.pop_front() else {
+                break;
+            };
+            self.current_direction = pending.direction;
+        }
+
+        if self.ticks_until_think == 0 {
             self.ticks_until_think = self.think_interval_ticks;
-            let desired = decide(view, self.difficulty, &mut self.wander_seed);
-            if self.difficulty.reaction_delay_ticks == 0 {
-                self.current_direction = desired;
+            let perception_delay = self.perception_delay_ticks();
+            if perception_delay == 0 {
+                let desired = decide(view, self.difficulty, &mut self.wander_seed);
+                self.schedule_input(desired);
             } else {
-                self.pending_direction = Some(desired);
-                self.pending_delay = self.difficulty.reaction_delay_ticks;
+                self.pending_perceptions.push_back(PendingPerception {
+                    due_tick: self.tick_count.saturating_add(perception_delay),
+                    view: view.clone(),
+                });
             }
         }
 
@@ -197,6 +324,40 @@ impl BotBrain {
         }
 
         self.current_direction
+    }
+
+    fn schedule_input(&mut self, direction: Vec2) {
+        let delay = self.input_delay_ticks();
+        if delay == 0 {
+            self.current_direction = direction;
+        } else {
+            self.pending_inputs.push_back(PendingInput {
+                due_tick: self.tick_count.saturating_add(delay),
+                direction,
+            });
+        }
+    }
+
+    fn perception_delay_ticks(&mut self) -> u64 {
+        let base = u64::from(self.latency.perception_delay_ticks);
+        let jitter = u64::from(self.jitter_ticks());
+        base.saturating_add(jitter)
+    }
+
+    fn input_delay_ticks(&mut self) -> u64 {
+        let base = u64::from(self.difficulty.reaction_delay_ticks)
+            .saturating_add(u64::from(self.latency.input_delay_ticks));
+        let jitter = u64::from(self.jitter_ticks());
+        base.saturating_add(jitter)
+    }
+
+    fn jitter_ticks(&mut self) -> u32 {
+        if self.latency.jitter_ticks == 0 {
+            return 0;
+        }
+        let span = u64::from(self.latency.jitter_ticks).saturating_add(1);
+        let value = (f64::from(unit_f32(&mut self.latency_seed)) * span as f64) as u64;
+        u32::try_from(value.min(u64::from(self.latency.jitter_ticks))).unwrap_or(0)
     }
 }
 
@@ -315,8 +476,9 @@ fn unit_f32(seed: &mut u64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotBrain, BotView, Difficulty, decide, perceive};
+    use super::{BotBrain, BotView, Difficulty, Latency, decide, perceive};
     use cell::{CellState, Color, FoodState, SimConfig, SlotId, Vec2, World, WorldConfig};
+    use protocol::BotDifficulty;
     use protocol::{CellId, FoodId};
 
     fn test_world_config() -> WorldConfig {
@@ -469,6 +631,83 @@ mod tests {
             third.x > 0.5,
             "delayed decision should apply, got {third:?}"
         );
+    }
+
+    #[test]
+    fn difficulty_presets_are_ordered_and_map_from_protocol() {
+        let easy = Difficulty::from(BotDifficulty::Easy);
+        let normal = Difficulty::from(BotDifficulty::Normal);
+        let hard = Difficulty::from(BotDifficulty::Hard);
+        let expert = Difficulty::from(BotDifficulty::Expert);
+        assert!(easy.reaction_delay_ticks > normal.reaction_delay_ticks);
+        assert!(normal.reaction_delay_ticks > hard.reaction_delay_ticks);
+        assert!(hard.reaction_delay_ticks > expert.reaction_delay_ticks);
+        assert!(easy.perception_radius < expert.perception_radius);
+        assert!(easy.aim_noise_radians > expert.aim_noise_radians);
+        assert_eq!(normal, Difficulty::medium());
+    }
+
+    #[test]
+    fn brain_applies_simulated_input_latency() {
+        let mut brain = BotBrain::with_latency(
+            Difficulty {
+                reaction_delay_ticks: 0,
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::normal()
+            },
+            30,
+            1,
+            Latency {
+                input_delay_ticks: 2,
+                ..Latency::ZERO
+            },
+        );
+        let v = view(
+            cell(1, 1, Vec2::ZERO, 10.0),
+            Vec::new(),
+            vec![food(1, Vec2::new(100.0, 0.0))],
+        );
+        assert_eq!(brain.tick(&v), Vec2::ZERO);
+        assert_eq!(brain.tick(&v), Vec2::ZERO);
+        assert!(brain.tick(&v).x > 0.5);
+    }
+
+    #[test]
+    fn brain_uses_delayed_perception() {
+        let mut brain = BotBrain::with_latency(
+            Difficulty {
+                reaction_delay_ticks: 0,
+                wander_chance: 0.0,
+                aim_noise_radians: 0.0,
+                ..Difficulty::normal()
+            },
+            30,
+            1,
+            Latency {
+                perception_delay_ticks: 2,
+                ..Latency::ZERO
+            },
+        );
+        let me = cell(1, 1, Vec2::ZERO, 10.0);
+        let right = view(me.clone(), Vec::new(), vec![food(1, Vec2::new(100.0, 0.0))]);
+        let left = view(me, Vec::new(), vec![food(1, Vec2::new(-100.0, 0.0))]);
+        assert_eq!(brain.tick(&right), Vec2::ZERO);
+        assert_eq!(brain.tick(&left), Vec2::ZERO);
+        let delayed = brain.tick(&left);
+        assert!(
+            delayed.x > 0.5,
+            "decision should use the older right-hand perception, got {delayed:?}"
+        );
+    }
+
+    #[test]
+    fn latency_converts_milliseconds_to_ticks() {
+        let latency = Latency::from_millis(100, 50, 34, 30);
+        assert_eq!(latency.perception_delay_ticks, 3);
+        assert_eq!(latency.input_delay_ticks, 2);
+        assert_eq!(latency.jitter_ticks, 2);
+        assert_eq!(Latency::from_millis(10, 10, 10, 0), Latency::ZERO);
     }
 
     #[test]

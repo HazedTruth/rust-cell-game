@@ -114,6 +114,6 @@ mod tests {
 
     #[test]
     fn reports_protocol_version() {
-        assert_eq!(protocol_version(), 2);
+        assert_eq!(protocol_version(), 3);
     }
 }

@@ -107,7 +107,7 @@ See [architecture.md](architecture.md) for details.
 | 3 | [WASM Client](phases/03-wasm-client.md) | Complete (Phase 6 follow-ups) | Playable in browser with prediction and dead reckoning |
 | 4 | [Bots and Takeover](phases/04-bots-takeover.md) | Complete | Bots fill rooms; human join/leave handoff preserves cells |
 | 5 | [Lobbies and Matchmaking](phases/05-lobbies-matchmaking.md) | Complete | Quick join, public/private lobbies, invite codes, human-only rooms |
-| 6 | [Load and Bot Levels](phases/06-load-bot-levels.md) | Not started | Bot difficulty/latency modes and swarm load reports |
+| 6 | [Load and Bot Levels](phases/06-load-bot-levels.md) | Complete | Bot difficulty/latency modes and swarm load reports |
 | 7 | [Scale and Polish](phases/07-scale-ops-polish.md) | Not started | Multi-process rooms, Compose stack, metrics, reconnect, optional binary codec |
 | 8 | [GunLvlUp Game Type](phases/08-gunlvlup-game-type.md) | Future | New game type with bullets, shapes, classes, and heavy load testing |
 

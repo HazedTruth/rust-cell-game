@@ -3991,7 +3991,13 @@ checksum = "0193cc4331cfd2f3d2011ef287590868599a2f33c3e69bc22c1a3d3acf9e02fb"
 name = "swarm"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "protocol",
+ "serde",
+ "serde_json",
+ "server",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
