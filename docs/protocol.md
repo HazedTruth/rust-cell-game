@@ -101,6 +101,7 @@ enum ClientMessage {
 
 enum JoinRequest {
     QuickJoin,
+    Reconnect { token: String },
     LobbyByCode { code: String },
 }
 
@@ -112,6 +113,7 @@ enum LobbyRequest {
         human_only: bool,
         max_players: u16,
     },
+    Join { lobby_id: LobbyId },
     JoinByCode { code: String },
     Leave,
     Ready { ready: bool },
@@ -239,6 +241,7 @@ struct LobbySummary {
 }
 
 struct LobbyState {
+    self_id: PlayerId,
     id: LobbyId,
     code: String,
     name: String,
@@ -303,7 +306,7 @@ See [netcode.md](netcode.md) for client behavior.
 1. Player connects and sends `Hello`.
 2. Player requests `QuickJoin` or lists/creates/joins a lobby.
 3. Quick join returns a `Welcome` and `WorldInit` on success.
-4. Lobby join returns `LobbyState`; the room starts by explicit start (host) or by configured auto-start.
+4. Lobby join returns a personalized `LobbyState`; the room starts when the host sends `Start`.
 5. When the room starts, members receive `Welcome` and `WorldInit`.
 6. Leaving a room returns the player to the lobby browser or menu.
 
@@ -329,6 +332,7 @@ enum ErrorCode {
     LobbyNotFound,
     LobbyFull,
     LobbyPrivate,
+    LobbyInProgress,
     NotInRoom,
     RateLimited,
     Internal,
@@ -351,7 +355,9 @@ Initial limits, configurable:
 | Total client message rate | 180 messages/second per connection |
 | Input rate | 60 messages/second per connection, burst allowance |
 | Ping rate | 1 per second |
-| Lobby list rate | 1 per second |
+| Lobby list rate | 5 per second |
+| Lobby create/join rate | 10 per second |
+| Lobby request rate | 30 per second |
 | Room player cap | 50 for JSON MVP, 100 post-binary |
 | Entity cap per snapshot | Enforced later with AOI; not expected to bind in cell MVP |
 | Outbound queue | Bounded; drop stale snapshots and force keyframe on overflow |

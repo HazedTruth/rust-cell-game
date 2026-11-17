@@ -2,11 +2,13 @@
 
 use bevy::ecs::hierarchy::ChildSpawnerCommands;
 use bevy::prelude::*;
-use protocol::ClientMessage;
+use protocol::{ClientMessage, LobbyRequest, Visibility};
 
 use crate::netcode::{NetWorld, Predictor};
 use crate::profile::{COLORS, PlayerProfile};
-use crate::transport::{ConnectionStatus, DeathInfo, Session, Transport};
+use crate::transport::{
+    ConnectionIntent, ConnectionStatus, DeathInfo, LobbyData, Session, Transport,
+};
 use crate::{AppState, ClientSet};
 
 const TEXT: Color = Color::srgb(0.9, 0.93, 0.96);
@@ -34,6 +36,18 @@ struct ConnectingStatusText;
 struct QuickJoinRoot;
 #[derive(Component)]
 struct QuickJoinStatusText;
+#[derive(Component)]
+struct LobbyBrowserRoot;
+#[derive(Component)]
+struct LobbyBrowserText;
+#[derive(Component)]
+struct LobbyBrowserStatus;
+#[derive(Component)]
+struct LobbyRoomRoot;
+#[derive(Component)]
+struct LobbyRoomText;
+#[derive(Component)]
+struct LobbyRoomStatus;
 #[derive(Component)]
 struct HudRoot;
 #[derive(Component)]
@@ -85,6 +99,22 @@ impl Plugin for UiPlugin {
                     .in_set(ClientSet::Ui),
             )
             .add_systems(OnExit(AppState::QuickJoin), despawn::<QuickJoinRoot>)
+            .add_systems(OnEnter(AppState::LobbyBrowser), setup_lobby_browser)
+            .add_systems(
+                Update,
+                (update_lobby_browser, lobby_browser_input)
+                    .run_if(in_state(AppState::LobbyBrowser))
+                    .in_set(ClientSet::Ui),
+            )
+            .add_systems(OnExit(AppState::LobbyBrowser), despawn::<LobbyBrowserRoot>)
+            .add_systems(OnEnter(AppState::LobbyRoom), setup_lobby_room)
+            .add_systems(
+                Update,
+                (update_lobby_room, lobby_room_input)
+                    .run_if(in_state(AppState::LobbyRoom))
+                    .in_set(ClientSet::Ui),
+            )
+            .add_systems(OnExit(AppState::LobbyRoom), despawn::<LobbyRoomRoot>)
             .add_systems(OnEnter(AppState::Playing), setup_hud)
             .add_systems(
                 Update,
@@ -197,6 +227,7 @@ fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>) {
                             });
                     });
                 heading(panel, "Press Enter to quick join", 22.0, TEXT);
+                heading(panel, "Press L to browse lobbies", 18.0, ACCENT);
                 panel.spawn((
                     MenuStatusText,
                     Text::new(""),
@@ -234,6 +265,118 @@ fn setup_quick_join(mut commands: Commands) {
         QuickJoinRoot,
         QuickJoinStatusText,
     );
+}
+
+fn setup_lobby_browser(mut commands: Commands) {
+    commands
+        .spawn((
+            LobbyBrowserRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.015, 0.025, 0.04, 0.94)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: Val::Px(880.0),
+                    max_height: Val::Percent(92.0),
+                    padding: UiRect::all(Val::Px(28.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor(PANEL_BORDER),
+                BorderRadius::all(Val::Px(14.0)),
+            ))
+            .with_children(|panel| {
+                heading(panel, "LOBBIES", 38.0, TEXT);
+                heading(panel, "Game type: Cell", 15.0, ACCENT);
+                panel.spawn((
+                    LobbyBrowserText,
+                    Text::new("Loading public lobbies ..."),
+                    TextFont::from_font_size(15.0),
+                    TextColor(TEXT),
+                ));
+                panel.spawn((
+                    LobbyBrowserStatus,
+                    Text::new(""),
+                    TextFont::from_font_size(14.0),
+                    TextColor(MUTED),
+                ));
+                heading(
+                    panel,
+                    "Up/Down select   Enter join   J invite code   C public   P private",
+                    13.0,
+                    MUTED,
+                );
+                heading(
+                    panel,
+                    "H human-only   -/+ capacity   R refresh   Esc menu",
+                    13.0,
+                    MUTED,
+                );
+            });
+        });
+}
+
+fn setup_lobby_room(mut commands: Commands) {
+    commands
+        .spawn((
+            LobbyRoomRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.015, 0.025, 0.04, 0.94)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: Val::Px(760.0),
+                    padding: UiRect::all(Val::Px(30.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor(PANEL_BORDER),
+                BorderRadius::all(Val::Px(14.0)),
+            ))
+            .with_children(|panel| {
+                heading(panel, "LOBBY", 38.0, TEXT);
+                panel.spawn((
+                    LobbyRoomText,
+                    Text::new("Joining lobby ..."),
+                    TextFont::from_font_size(16.0),
+                    TextColor(TEXT),
+                ));
+                panel.spawn((
+                    LobbyRoomStatus,
+                    Text::new(""),
+                    TextFont::from_font_size(14.0),
+                    TextColor(MUTED),
+                ));
+                heading(
+                    panel,
+                    "R toggle ready   Enter start (host)   Esc leave lobby",
+                    13.0,
+                    MUTED,
+                );
+            });
+        });
 }
 
 fn setup_hud(mut commands: Commands) {
@@ -383,6 +526,7 @@ fn heading(parent: &mut ChildSpawnerCommands, value: &str, size: f32, color: Col
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut profile: ResMut<PlayerProfile>,
+    mut intent: ResMut<ConnectionIntent>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
     if keys.just_pressed(KeyCode::KeyA) {
@@ -398,6 +542,11 @@ fn menu_input(
         profile.cycle_color(1);
     }
     if keys.just_pressed(KeyCode::Enter) {
+        *intent = ConnectionIntent::QuickJoin;
+        next_state.set(AppState::Connecting);
+    }
+    if keys.just_pressed(KeyCode::KeyL) {
+        *intent = ConnectionIntent::Lobby;
         next_state.set(AppState::Connecting);
     }
 }
@@ -467,6 +616,270 @@ fn update_quick_join(
     if let Ok(mut text) = text.single_mut() {
         *text = Text::new(status.text.clone());
     }
+}
+
+#[allow(clippy::type_complexity)]
+fn update_lobby_browser(
+    data: Res<LobbyData>,
+    status: Res<ConnectionStatus>,
+    mut body: Query<&mut Text, (With<LobbyBrowserText>, Without<LobbyBrowserStatus>)>,
+    mut status_text: Query<
+        (&mut Text, &mut TextColor),
+        (With<LobbyBrowserStatus>, Without<LobbyBrowserText>),
+    >,
+) {
+    if let Ok(mut text) = body.single_mut() {
+        let mut value = String::from("Public lobbies\n\n");
+        if data.lobbies.is_empty() {
+            value.push_str("No public lobbies. Press C to create one.\n");
+        } else {
+            for (index, lobby) in data.lobbies.iter().enumerate() {
+                let marker = if index == data.selected { ">" } else { " " };
+                let mode = if lobby.human_only {
+                    "humans only"
+                } else {
+                    "bots allowed"
+                };
+                value.push_str(&format!(
+                    "{marker} {}. {}   {}/{}   {}\n",
+                    index + 1,
+                    lobby.name,
+                    lobby.players,
+                    lobby.max_players,
+                    mode
+                ));
+            }
+        }
+        value.push_str(&format!(
+            "\nNew lobby: {} player capacity, human-only {}",
+            data.max_players,
+            if data.human_only { "on" } else { "off" }
+        ));
+        if data.entering_code {
+            value.push_str(&format!(
+                "\n\nInvite code: {}_   [Enter join, Esc cancel]",
+                data.code_input
+            ));
+        }
+        *text = Text::new(value);
+    }
+    if let Ok((mut text, mut color)) = status_text.single_mut() {
+        *text = Text::new(status.text.clone());
+        *color = TextColor(if status.is_error { ERROR } else { MUTED });
+    }
+}
+
+fn lobby_browser_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    profile: Res<PlayerProfile>,
+    mut data: ResMut<LobbyData>,
+    mut transport: NonSendMut<Transport>,
+    mut status: ResMut<ConnectionStatus>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    if data.entering_code {
+        if keys.just_pressed(KeyCode::Escape) {
+            data.entering_code = false;
+            data.code_input.clear();
+        } else if keys.just_pressed(KeyCode::Backspace) {
+            data.code_input.pop();
+        } else if keys.just_pressed(KeyCode::Enter) {
+            if data.code_input.is_empty() {
+                status.text = "Enter an invite code first.".to_owned();
+                status.is_error = true;
+            } else {
+                transport.send(&ClientMessage::Lobby(LobbyRequest::JoinByCode {
+                    code: data.code_input.clone(),
+                }));
+                status.text = "Joining by invite code ...".to_owned();
+                status.is_error = false;
+                data.entering_code = false;
+            }
+        } else {
+            for key in keys.get_just_pressed() {
+                if let Some(character) = key_char(*key) {
+                    if data.code_input.len() < 12 {
+                        data.code_input.push(character);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        next_state.set(AppState::MainMenu);
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        transport.send(&ClientMessage::Lobby(LobbyRequest::List));
+    }
+    if keys.just_pressed(KeyCode::KeyJ) {
+        data.entering_code = true;
+        data.code_input.clear();
+    }
+    if keys.just_pressed(KeyCode::KeyH) {
+        data.human_only = !data.human_only;
+    }
+    if keys.just_pressed(KeyCode::Minus) {
+        data.max_players = data.max_players.saturating_sub(1).max(1);
+    }
+    if keys.just_pressed(KeyCode::Equal) {
+        data.max_players = data.max_players.saturating_add(1).min(50);
+    }
+    if keys.just_pressed(KeyCode::ArrowUp) && !data.lobbies.is_empty() {
+        data.selected = data.selected.saturating_sub(1);
+    }
+    if keys.just_pressed(KeyCode::ArrowDown) && !data.lobbies.is_empty() {
+        data.selected = (data.selected + 1).min(data.lobbies.len() - 1);
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        send_create(
+            &mut transport,
+            &mut status,
+            &profile,
+            &data,
+            Visibility::Public,
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        send_create(
+            &mut transport,
+            &mut status,
+            &profile,
+            &data,
+            Visibility::Private,
+        );
+    }
+    if keys.just_pressed(KeyCode::Enter) {
+        if let Some(lobby) = data.lobbies.get(data.selected) {
+            transport.send(&ClientMessage::Lobby(LobbyRequest::Join {
+                lobby_id: lobby.id,
+            }));
+            status.text = format!("Joining {} ...", lobby.name);
+            status.is_error = false;
+        } else if data.lobbies.is_empty() {
+            status.text = "No public lobby to join. Press C to create one.".to_owned();
+            status.is_error = true;
+        }
+    }
+}
+
+fn send_create(
+    transport: &mut Transport,
+    status: &mut ConnectionStatus,
+    profile: &PlayerProfile,
+    data: &LobbyData,
+    visibility: Visibility,
+) {
+    transport.send(&ClientMessage::Lobby(LobbyRequest::Create {
+        name: format!("{}'s lobby", profile.name()),
+        visibility,
+        human_only: data.human_only,
+        max_players: data.max_players,
+    }));
+    status.text = "Creating lobby ...".to_owned();
+    status.is_error = false;
+}
+
+#[allow(clippy::type_complexity)]
+fn update_lobby_room(
+    data: Res<LobbyData>,
+    status: Res<ConnectionStatus>,
+    mut body: Query<&mut Text, (With<LobbyRoomText>, Without<LobbyRoomStatus>)>,
+    mut status_text: Query<
+        (&mut Text, &mut TextColor),
+        (With<LobbyRoomStatus>, Without<LobbyRoomText>),
+    >,
+) {
+    if let Ok(mut text) = body.single_mut() {
+        let value = data.current.as_ref().map_or_else(
+            || "Waiting for lobby state ...".to_owned(),
+            |lobby| {
+                let visibility = match lobby.visibility {
+                    Visibility::Public => "public",
+                    Visibility::Private => "private",
+                };
+                let mut value = format!(
+                    "{}   [{visibility}]\nCode: {}   Game: Cell   Players: {}/{}\nHuman-only: {}\n\nMembers:\n",
+                    lobby.name,
+                    lobby.code,
+                    lobby.members.len(),
+                    lobby.max_players,
+                    if lobby.human_only { "yes" } else { "no" }
+                );
+                for member in &lobby.members {
+                    let marker = if member.player_id == lobby.self_id { ">" } else { " " };
+                    let host = if member.host { " (host)" } else { "" };
+                    let ready = if member.ready { "READY" } else { "not ready" };
+                    value.push_str(&format!(
+                        "{marker} {}{host}   [{ready}]\n",
+                        member.name
+                    ));
+                }
+                if lobby.in_progress {
+                    value.push_str("\nStarting room ...\n");
+                }
+                value
+            },
+        );
+        *text = Text::new(value);
+    }
+    if let Ok((mut text, mut color)) = status_text.single_mut() {
+        *text = Text::new(status.text.clone());
+        *color = TextColor(if status.is_error { ERROR } else { MUTED });
+    }
+}
+
+fn lobby_room_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut data: ResMut<LobbyData>,
+    mut transport: NonSendMut<Transport>,
+    mut status: ResMut<ConnectionStatus>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    if keys.just_pressed(KeyCode::Escape) {
+        transport.send(&ClientMessage::Lobby(LobbyRequest::Leave));
+        data.current = None;
+        status.text = "Left the lobby.".to_owned();
+        status.is_error = false;
+        next_state.set(AppState::LobbyBrowser);
+        return;
+    }
+    let Some(lobby) = data.current.as_ref() else {
+        return;
+    };
+    let me = lobby
+        .members
+        .iter()
+        .find(|member| member.player_id == lobby.self_id);
+    if keys.just_pressed(KeyCode::KeyR) {
+        if let Some(member) = me {
+            transport.send(&ClientMessage::Lobby(LobbyRequest::Ready {
+                ready: !member.ready,
+            }));
+        }
+    }
+    if keys.just_pressed(KeyCode::Enter) {
+        if me.is_some_and(|member| member.host) {
+            transport.send(&ClientMessage::Lobby(LobbyRequest::Start));
+            status.text = "Starting lobby ...".to_owned();
+            status.is_error = false;
+        } else if me.is_some_and(|member| !member.ready) {
+            transport.send(&ClientMessage::Lobby(LobbyRequest::Ready { ready: true }));
+        }
+    }
+}
+
+fn key_char(key: KeyCode) -> Option<char> {
+    let debug = format!("{key:?}");
+    if let Some(letter) = debug.strip_prefix("Key") {
+        return letter.chars().next().filter(char::is_ascii_alphabetic);
+    }
+    if let Some(digit) = debug.strip_prefix("Digit") {
+        return digit.chars().next().filter(char::is_ascii_digit);
+    }
+    None
 }
 
 #[allow(clippy::type_complexity)]

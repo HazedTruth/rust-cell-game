@@ -157,10 +157,10 @@ The `client` crate is a Bevy application that builds natively for development an
 - `MainMenu`
 - `Connecting`
 - `QuickJoin`
+- `LobbyBrowser`
+- `LobbyRoom`
 - `Playing`
 - `Dead`
-
-Lobby states arrive with the lobby phase.
 
 ### Plugins/Modules
 
@@ -217,7 +217,7 @@ Rules:
 - A lobby has an ID, short invite code, name, visibility, human-only flag, max players, game kind, and slot roster.
 - Public lobbies appear in the lobby browser.
 - Private lobbies are joinable only by invite code.
-- Quick join prefers a public room with space and acceptable bot status; otherwise it creates a new room with the default bot fill policy.
+- Quick join prefers a public room with space and acceptable bot status; otherwise it creates a new room with the default bot fill policy. Rooms started from a lobby are reserved for their members and are not quick-join candidates.
 - Human-only rooms never create or retain bots.
 - Rooms report capacity and state to the matchmaker. The MVP keeps this in-process; multi-process registration is a Phase 7 concern.
 

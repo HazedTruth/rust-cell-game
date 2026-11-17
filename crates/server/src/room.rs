@@ -137,10 +137,21 @@ struct Client {
 }
 
 /// Room creation options.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct RoomOptions {
     /// Disable bot fill and bot takeover.
     pub human_only: bool,
+    /// Game hosted by the room.
+    pub game: GameKind,
+}
+
+impl Default for RoomOptions {
+    fn default() -> Self {
+        Self {
+            human_only: false,
+            game: GameKind::Cell,
+        }
+    }
 }
 
 /// One authoritative room. All state is owned by a worker thread.
@@ -840,7 +851,7 @@ impl Room {
             room_id: self.id,
             slot_id,
             reconnect_token: Some(self.join_info(slot_id).reconnect_token),
-            game: GameKind::Cell,
+            game: self.options.game,
             protocol_version: protocol::PROTOCOL_VERSION,
             content_version: protocol::CONTENT_VERSION,
             codec: CodecId::Json,
@@ -1458,7 +1469,10 @@ mod tests {
                 config.bot_fill_target = 3;
                 config
             },
-            RoomOptions { human_only: true },
+            RoomOptions {
+                human_only: true,
+                ..RoomOptions::default()
+            },
         );
         fill_bots(&mut room);
         assert_eq!(room.bot_count(), 0);

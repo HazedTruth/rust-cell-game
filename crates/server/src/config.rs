@@ -38,6 +38,12 @@ pub struct ServerConfig {
     pub max_client_messages_per_second: u32,
     /// Maximum client heartbeat messages per second.
     pub max_pings_per_second: u32,
+    /// Maximum lobby requests per second per connection.
+    pub max_lobby_requests_per_second: u32,
+    /// Maximum lobby list refreshes per second per connection.
+    pub max_lobby_lists_per_second: u32,
+    /// Maximum lobby creates and joins per second per connection.
+    pub max_lobby_joins_per_second: u32,
     /// Target population for public bot-filled rooms.
     pub bot_fill_target: usize,
     /// Delay before adding bots to a new or underfilled room.
@@ -71,6 +77,9 @@ impl Default for ServerConfig {
             max_inputs_per_second: 60,
             max_client_messages_per_second: 180,
             max_pings_per_second: 1,
+            max_lobby_requests_per_second: 30,
+            max_lobby_lists_per_second: 5,
+            max_lobby_joins_per_second: 10,
             bot_fill_target: 8,
             bot_fill_delay: Duration::from_secs(2),
             disconnect_grace: Duration::from_secs(30),
@@ -104,6 +113,9 @@ impl ServerConfig {
         if self.max_inputs_per_second == 0
             || self.max_client_messages_per_second == 0
             || self.max_pings_per_second == 0
+            || self.max_lobby_requests_per_second == 0
+            || self.max_lobby_lists_per_second == 0
+            || self.max_lobby_joins_per_second == 0
         {
             return Err("rate limits must be positive".to_owned());
         }

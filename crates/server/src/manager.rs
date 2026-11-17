@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::config::ServerConfig;
 use crate::metrics::Metrics;
 use crate::pool::{WorkerJob, WorkerPool};
-use crate::room::{self, JoinError, Outbound, Room, RoomCommand};
+use crate::room::{self, JoinError, Outbound, Room, RoomCommand, RoomOptions};
 
 /// Error returned when quick join or reconnect cannot be completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,7 @@ struct ManagedRoom {
     command_tx: mpsc::Sender<RoomCommand>,
     wake_tx: Sender<WorkerJob>,
     players: BTreeSet<PlayerId>,
+    open_to_quick_join: bool,
 }
 
 struct ManagerInner {
@@ -174,7 +175,7 @@ impl RoomManager {
             inner
                 .rooms
                 .iter()
-                .filter(|(_, room)| room.players.len() < max_players)
+                .filter(|(_, room)| room.open_to_quick_join && room.players.len() < max_players)
                 .map(|(&room_id, _)| room_id)
                 .collect::<Vec<_>>()
         };
@@ -197,7 +198,25 @@ impl RoomManager {
             }
         }
 
-        let room_id = self.create_room()?;
+        let room_id = self.create_room(RoomOptions::default(), true)?;
+        self.add_to_room(room_id, player_id, name, color, None, outbound)
+            .await
+    }
+
+    /// Creates a room reserved for a lobby; quick join will not place strangers into it.
+    pub fn create_lobby_room(&self, options: RoomOptions) -> Result<RoomId, JoinFailure> {
+        self.create_room(options, false)
+    }
+
+    /// Adds a player to a specific room.
+    pub async fn add_player(
+        &self,
+        room_id: RoomId,
+        player_id: PlayerId,
+        name: String,
+        color: Color,
+        outbound: mpsc::Sender<Outbound>,
+    ) -> Result<RoomSession, JoinFailure> {
         self.add_to_room(room_id, player_id, name, color, None, outbound)
             .await
     }
@@ -269,7 +288,11 @@ impl RoomManager {
         }
     }
 
-    fn create_room(&self) -> Result<RoomId, JoinFailure> {
+    fn create_room(
+        &self,
+        options: RoomOptions,
+        open_to_quick_join: bool,
+    ) -> Result<RoomId, JoinFailure> {
         let mut inner = self
             .inner
             .lock()
@@ -292,12 +315,13 @@ impl RoomManager {
             .ok_or(JoinFailure::Internal)?;
 
         let (command_tx, command_rx) = mpsc::channel(self.config.inbound_queue_capacity);
-        let room = Room::new(
+        let room = Room::new_with_options(
             room_id,
             Arc::clone(&self.config),
             Arc::clone(&self.metrics),
             inner.next_seed,
             command_rx,
+            options,
         )
         .map_err(|_| JoinFailure::Internal)?;
         let wake_tx = self
@@ -319,6 +343,7 @@ impl RoomManager {
                 command_tx,
                 wake_tx,
                 players: BTreeSet::new(),
+                open_to_quick_join,
             },
         );
         self.metrics.room_created();

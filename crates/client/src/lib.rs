@@ -28,6 +28,10 @@ pub enum AppState {
     Connecting,
     /// Waiting for the server to place the player in a room.
     QuickJoin,
+    /// Browsing public lobbies or entering an invite code.
+    LobbyBrowser,
+    /// Waiting in a lobby roster.
+    LobbyRoom,
     /// Active gameplay.
     Playing,
     /// Waiting to respawn.
@@ -110,6 +114,6 @@ mod tests {
 
     #[test]
     fn reports_protocol_version() {
-        assert_eq!(protocol_version(), 1);
+        assert_eq!(protocol_version(), 2);
     }
 }

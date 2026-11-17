@@ -122,7 +122,10 @@ Native rendering needs an X/Wayland display and a usable GPU. In a headless devc
 ## Controls
 
 - `Enter` in the menu quick-joins a room.
+- `L` in the menu opens the lobby browser.
 - `A`/`D` changes the name and `Left`/`Right` changes the color in the menu.
+- In the lobby browser: `Up`/`Down` selects, `Enter` joins, `J` enters an invite code, `C`/`P` creates a public/private lobby, `H` toggles human-only, `-`/`=` changes capacity, and `R` refreshes.
+- In a lobby: `R` toggles ready, `Enter` starts the game as host, and `Esc` leaves.
 - `WASD` or arrow keys move.
 - `Enter` respawns after death.
 - `Esc` leaves the room.

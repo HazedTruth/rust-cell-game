@@ -5,7 +5,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ClientCodec, ClientMessage, CodecId, Color, ErrorCode, FoodId, FoodState, JoinRequest,
-    JsonCodec, PlayerId, RoomId, ServerMessage, SlotId, Vec2,
+    JsonCodec, LobbyRequest, LobbyStateData, LobbySummary, PlayerId, RoomId, ServerMessage, SlotId,
+    Vec2, Visibility,
 };
 use server::{ServerConfig, ServerHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -200,6 +201,125 @@ impl Client {
             assert!(!self.known_removed.contains(&food.id));
         }
         !food_removed.is_empty() || !food_added.is_empty()
+    }
+}
+
+async fn open_lobby_client(server: &ServerHandle, name: &str) -> Ws {
+    let mut ws = connect(server).await;
+    hello(&mut ws, name, protocol::PROTOCOL_VERSION).await;
+    ws
+}
+
+async fn create_lobby(
+    server: &ServerHandle,
+    name: &str,
+    visibility: Visibility,
+    human_only: bool,
+    max_players: u16,
+) -> (Ws, LobbyStateData) {
+    let mut ws = open_lobby_client(server, name).await;
+    send(
+        &mut ws,
+        &ClientMessage::Lobby(LobbyRequest::Create {
+            name: format!("{name} lobby"),
+            visibility,
+            human_only,
+            max_players,
+        }),
+    )
+    .await;
+    let state = wait_for_lobby_state(&mut ws).await;
+    (ws, state)
+}
+
+async fn join_lobby_by_id(
+    server: &ServerHandle,
+    name: &str,
+    lobby_id: protocol::LobbyId,
+) -> (Ws, LobbyStateData) {
+    let mut ws = open_lobby_client(server, name).await;
+    send(
+        &mut ws,
+        &ClientMessage::Lobby(LobbyRequest::Join { lobby_id }),
+    )
+    .await;
+    let state = wait_for_lobby_state(&mut ws).await;
+    (ws, state)
+}
+
+async fn join_lobby_by_code(server: &ServerHandle, name: &str, code: &str) -> (Ws, LobbyStateData) {
+    let mut ws = open_lobby_client(server, name).await;
+    send(
+        &mut ws,
+        &ClientMessage::Lobby(LobbyRequest::JoinByCode {
+            code: code.to_owned(),
+        }),
+    )
+    .await;
+    let state = wait_for_lobby_state(&mut ws).await;
+    (ws, state)
+}
+
+async fn wait_for_lobby_state(ws: &mut Ws) -> LobbyStateData {
+    loop {
+        match receive(ws).await {
+            ServerMessage::LobbyState { lobby } => return lobby,
+            ServerMessage::Error { code, message } => {
+                panic!("lobby request failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn wait_for_lobby_list(ws: &mut Ws) -> Vec<LobbySummary> {
+    loop {
+        match receive(ws).await {
+            ServerMessage::LobbyList { lobbies } => return lobbies,
+            ServerMessage::Error { code, message } => {
+                panic!("lobby list failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn expect_error(ws: &mut Ws) -> (ErrorCode, String) {
+    loop {
+        match receive(ws).await {
+            ServerMessage::Error { code, message } => return (code, message),
+            ServerMessage::LobbyState { .. } => {}
+            other => panic!("expected an error, received {other:?}"),
+        }
+    }
+}
+
+async fn wait_for_welcome(ws: &mut Ws) -> (PlayerId, RoomId, SlotId) {
+    loop {
+        match receive(ws).await {
+            ServerMessage::Welcome {
+                player_id,
+                room_id,
+                slot_id,
+                ..
+            } => return (player_id, room_id, slot_id),
+            ServerMessage::Error { code, message } => {
+                panic!("join failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn wait_for_snapshot(ws: &mut Ws) -> ServerMessage {
+    loop {
+        match receive(ws).await {
+            message @ ServerMessage::Snapshot { .. } => return message,
+            ServerMessage::Error { code, message } => {
+                panic!("snapshot failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
     }
 }
 
@@ -528,5 +648,239 @@ async fn invalid_reconnect_token_is_rejected() {
         }
     ));
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_lobbies_are_listed_and_private_lobbies_use_codes() {
+    let server = start_server(test_config()).await;
+    let (_public_host, public) =
+        create_lobby(&server, "public", Visibility::Public, false, 4).await;
+    let (_private_host, private) =
+        create_lobby(&server, "private", Visibility::Private, false, 4).await;
+
+    assert_eq!(public.visibility, Visibility::Public);
+    assert_eq!(public.members.len(), 1);
+    assert!(public.members[0].host);
+    assert_eq!(private.visibility, Visibility::Private);
+    assert_ne!(public.code, private.code);
+
+    let mut browser = open_lobby_client(&server, "browser").await;
+    send(&mut browser, &ClientMessage::Lobby(LobbyRequest::List)).await;
+    let listed = wait_for_lobby_list(&mut browser).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, public.id);
+    assert_eq!(listed[0].name, public.name);
+    assert_eq!(listed[0].players, 1);
+
+    send(
+        &mut browser,
+        &ClientMessage::Lobby(LobbyRequest::Join {
+            lobby_id: private.id,
+        }),
+    )
+    .await;
+    let (code, _) = expect_error(&mut browser).await;
+    assert_eq!(code, ErrorCode::LobbyPrivate);
+
+    send(
+        &mut browser,
+        &ClientMessage::Lobby(LobbyRequest::JoinByCode {
+            code: private.code.to_ascii_lowercase(),
+        }),
+    )
+    .await;
+    let joined = wait_for_lobby_state(&mut browser).await;
+    assert_eq!(joined.id, private.id);
+    assert_eq!(joined.code, private.code);
+    assert_eq!(joined.members.len(), 2);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_start_moves_all_members_into_the_same_room() {
+    let server = start_server(test_config()).await;
+    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 4).await;
+    let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
+
+    send(
+        &mut guest,
+        &ClientMessage::Lobby(LobbyRequest::Ready { ready: true }),
+    )
+    .await;
+    let ready = wait_for_lobby_state(&mut guest).await;
+    assert!(
+        ready
+            .members
+            .iter()
+            .any(|member| member.name == "guest" && member.ready)
+    );
+
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+
+    let (host_id, host_room, host_slot) = wait_for_welcome(&mut host).await;
+    let (guest_id, guest_room, guest_slot) = wait_for_welcome(&mut guest).await;
+    assert_ne!(host_id, guest_id);
+    assert_eq!(host_room, guest_room);
+    assert_ne!(host_slot, guest_slot);
+
+    wait_for_metrics(&server, "cellgame_lobby_starts_total 1").await;
+    wait_for_metrics(&server, "cellgame_active_lobbies 0").await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_capacity_and_readiness_are_enforced() {
+    let server = start_server(test_config()).await;
+    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 2).await;
+    let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
+
+    let mut overflow = open_lobby_client(&server, "overflow").await;
+    send(
+        &mut overflow,
+        &ClientMessage::Lobby(LobbyRequest::Join { lobby_id: lobby.id }),
+    )
+    .await;
+    let (code, _) = expect_error(&mut overflow).await;
+    assert_eq!(code, ErrorCode::LobbyFull);
+
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let (code, _) = expect_error(&mut host).await;
+    assert_eq!(code, ErrorCode::InvalidMessage);
+
+    send(
+        &mut guest,
+        &ClientMessage::Lobby(LobbyRequest::Ready { ready: true }),
+    )
+    .await;
+    let ready = wait_for_lobby_state(&mut guest).await;
+    assert!(
+        ready
+            .members
+            .iter()
+            .any(|member| member.name == "guest" && member.ready)
+    );
+
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let (_, host_room, _) = wait_for_welcome(&mut host).await;
+    let (_, guest_room, _) = wait_for_welcome(&mut guest).await;
+    assert_eq!(host_room, guest_room);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn human_only_lobby_never_spawns_or_keeps_bots() {
+    let mut config = test_config();
+    config.bot_fill_target = 4;
+    config.bot_fill_delay = Duration::from_millis(20);
+    config.disconnect_grace = Duration::from_millis(50);
+    let server = start_server(config).await;
+
+    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, true, 4).await;
+    let (mut guest, joined) = join_lobby_by_code(&server, "guest", &lobby.code).await;
+    assert!(joined.human_only);
+
+    send(
+        &mut guest,
+        &ClientMessage::Lobby(LobbyRequest::Ready { ready: true }),
+    )
+    .await;
+    let _ = wait_for_lobby_state(&mut guest).await;
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let (_, host_room, host_slot) = wait_for_welcome(&mut host).await;
+    let (_, guest_room, guest_slot) = wait_for_welcome(&mut guest).await;
+    assert_eq!(host_room, guest_room);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let metrics = http_get(server.local_addr(), "/metrics").await;
+    assert!(
+        metrics.contains("cellgame_active_bots 0"),
+        "human-only room spawned bots: {metrics}"
+    );
+
+    drop(guest);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let metrics = http_get(server.local_addr(), "/metrics").await;
+    assert!(
+        metrics.contains("cellgame_active_bots 0"),
+        "disconnected human slot became a bot: {metrics}"
+    );
+
+    let mut saw_guest_gone = false;
+    for _ in 0..120 {
+        if let ServerMessage::Snapshot { cells, .. } = wait_for_snapshot(&mut host).await {
+            if !cells.iter().any(|cell| cell.slot_id == guest_slot) {
+                saw_guest_gone = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_guest_gone,
+        "guest cell was retained in the human-only room"
+    );
+    assert!(host_slot.0 != guest_slot.0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn quick_join_does_not_enter_lobby_rooms() {
+    let server = start_server(test_config()).await;
+    let (mut host, _) = create_lobby(&server, "host", Visibility::Private, false, 2).await;
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let (_, lobby_room, _) = wait_for_welcome(&mut host).await;
+
+    let quick = join(&server, "quick").await;
+    assert_ne!(quick.room_id, lobby_room);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_leaving_promotes_a_guest() {
+    let server = start_server(test_config()).await;
+    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 3).await;
+    let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
+
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Leave)).await;
+    let state = wait_for_lobby_state(&mut guest).await;
+    let guest_member = state
+        .members
+        .iter()
+        .find(|member| member.name == "guest")
+        .expect("guest remains in the lobby");
+    assert!(guest_member.host);
+    assert_eq!(state.members.len(), 1);
+
+    send(&mut guest, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let (_, room, _) = wait_for_welcome(&mut guest).await;
+    assert_ne!(room.0, 0);
+    wait_for_metrics(&server, "cellgame_active_lobbies 0").await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_join_attempts_are_rate_limited() {
+    let mut config = test_config();
+    config.max_lobby_joins_per_second = 2;
+    let server = start_server(config).await;
+    let mut ws = open_lobby_client(&server, "enumerator").await;
+    send(&mut ws, &ClientMessage::Lobby(LobbyRequest::List)).await;
+    let _ = wait_for_lobby_list(&mut ws).await;
+
+    for _ in 0..4 {
+        send(
+            &mut ws,
+            &ClientMessage::Lobby(LobbyRequest::JoinByCode {
+                code: "ZZZZZ".to_owned(),
+            }),
+        )
+        .await;
+    }
+
+    assert_eq!(expect_error(&mut ws).await.0, ErrorCode::LobbyNotFound);
+    assert_eq!(expect_error(&mut ws).await.0, ErrorCode::LobbyNotFound);
+    assert_eq!(expect_error(&mut ws).await.0, ErrorCode::RateLimited);
     server.shutdown().await;
 }

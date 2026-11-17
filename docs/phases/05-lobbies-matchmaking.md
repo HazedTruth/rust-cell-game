@@ -1,6 +1,6 @@
 # Phase 5: Lobbies and Matchmaking
 
-- Status: Not started
+- Status: Complete
 - Depends on: Phase 4
 - Unblocks: Phase 6
 
@@ -38,7 +38,7 @@ Support quick join and player-created lobbies with public/private visibility, in
 
 ## Tasks
 
-- [ ] Implement lobby data model:
+- [x] Implement lobby data model:
   - ID
   - short invite code
   - name
@@ -48,38 +48,38 @@ Support quick join and player-created lobbies with public/private visibility, in
   - game kind
   - members
   - in-progress state
-- [ ] Implement lobby lifecycle:
+- [x] Implement lobby lifecycle:
   - create
   - join
   - leave
   - start
   - close
-- [ ] Implement lobby list for public lobbies only.
-- [ ] Implement private lobby access by code.
-- [ ] Implement host/start rules for the MVP.
-- [ ] Implement capacity enforcement.
-- [ ] Implement human-only enforcement:
+- [x] Implement lobby list for public lobbies only.
+- [x] Implement private lobby access by code.
+- [x] Implement host/start rules for the MVP.
+- [x] Implement capacity enforcement.
+- [x] Implement human-only enforcement:
   - no bot creation
   - no bot takeover
   - documented disconnect behavior
-- [ ] Implement quick join:
+- [x] Implement quick join:
   - prefer public rooms with space
   - apply bot fill policy
   - create a room if none are suitable
-- [ ] Implement game kind on rooms and lobbies with only Cell valid.
-- [ ] Implement lobby rate limits.
-- [ ] Implement client screens:
+- [x] Implement game kind on rooms and lobbies with only Cell valid.
+- [x] Implement lobby rate limits.
+- [x] Implement client screens:
   - lobby browser
   - create lobby
   - join by code
   - lobby roster
   - ready/start state
-- [ ] Handle lobby and room transitions:
+- [x] Handle lobby and room transitions:
   - lobby -> starting -> in game
   - leave -> menu/browser
   - room closed -> error/menu
-- [ ] Implement lobby metrics.
-- [ ] Write tests:
+- [x] Implement lobby metrics.
+- [x] Write tests:
   - public lobby visibility
   - private lobby code required
   - capacity limits
@@ -87,7 +87,7 @@ Support quick join and player-created lobbies with public/private visibility, in
   - quick join fills existing rooms
   - quick join creates a room when needed
   - start transitions members into the room
-- [ ] Run an end-to-end multiuser lobby test.
+- [x] Run an end-to-end multiuser lobby test.
 
 ## Acceptance Criteria
 
@@ -100,13 +100,36 @@ Support quick join and player-created lobbies with public/private visibility, in
 - Room/lobby transitions do not leak players or rooms.
 - Client lobby flows work in the browser.
 
+## Implementation Notes
+
+- `server::lobby::LobbyManager` owns lobby metadata, short invite codes, host
+  migration, readiness, and the handoff into a room. It does not hold room
+  simulation state.
+- Lobby broadcasts are personalized because `LobbyState` carries `self_id`, so
+  the client can identify the local roster row without matching names.
+- Lobby-started rooms use `RoomOptions { human_only }` and are excluded from
+  quick join. Quick-join rooms keep the default bot fill and takeover policy.
+- Public lobbies are joined by ID from the browser. Private lobbies can only be
+  joined by invite code; codes are case-insensitive and unique.
+- Starting requires the host and every guest to be ready. The host is ready on
+  creation. If the host leaves, the oldest remaining member is promoted.
+- Lobby rate limits are per connection: 30 lobby requests, 5 list refreshes, and
+  10 creates/joins per second by default.
+- The client adds `LobbyBrowser` and `LobbyRoom` states with a public browser,
+  invite-code entry, create controls, roster, ready, start, and leave.
+- Metrics: `cellgame_active_lobbies`, `cellgame_lobbies_created_total`,
+  `cellgame_lobbies_closed_total`, `cellgame_lobby_joins_total`, and
+  `cellgame_lobby_starts_total`.
+- Protocol version is now 2 because lobby actions gained join-by-ID and
+  personalized `LobbyState.self_id`.
+
 ## Testing
 
 - Integration tests for lobby permissions and lifecycle.
 - End-to-end tests with multiple clients.
 - Rate-limit tests.
 - Room cleanup and leak tests.
-- Manual browser test for lobby UX.
+- [x] Manual browser test for lobby UX.
 
 ## Risks
 

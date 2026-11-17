@@ -36,6 +36,11 @@ pub struct Metrics {
     outbound_bytes_total: AtomicU64,
     outbound_queue_depth: AtomicU64,
     active_bots: AtomicU64,
+    active_lobbies: AtomicU64,
+    lobbies_created_total: AtomicU64,
+    lobbies_closed_total: AtomicU64,
+    lobby_joins_total: AtomicU64,
+    lobby_starts_total: AtomicU64,
     takeover_total: AtomicU64,
     reconnect_total: AtomicU64,
     tick_buckets: [AtomicU64; TICK_BUCKET_BOUNDS_NS.len()],
@@ -144,6 +149,29 @@ impl Metrics {
         self.reconnect_total.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Records a newly created lobby.
+    pub fn lobby_created(&self) {
+        self.active_lobbies.fetch_add(1, Ordering::Relaxed);
+        self.lobbies_created_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a closed lobby.
+    pub fn lobby_closed(&self) {
+        self.active_lobbies.fetch_sub(1, Ordering::Relaxed);
+        self.lobbies_closed_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a player joining a lobby.
+    pub fn record_lobby_join(&self) {
+        self.lobby_joins_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records a lobby transitioning into a room.
+    pub fn lobby_started(&self) {
+        self.active_lobbies.fetch_sub(1, Ordering::Relaxed);
+        self.lobby_starts_total.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Renders the Prometheus text exposition.
     #[must_use]
     pub fn render(&self) -> String {
@@ -168,6 +196,11 @@ impl Metrics {
                 "cellgame_active_bots",
                 "Active bot-controlled slots",
                 self.active_bots.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_active_lobbies",
+                "Lobbies waiting to start",
+                self.active_lobbies.load(Ordering::Relaxed),
             ),
         ];
         for (name, help, value) in gauges {
@@ -276,6 +309,26 @@ impl Metrics {
                 "cellgame_reconnect_total",
                 "Successful reconnects",
                 self.reconnect_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_lobbies_created_total",
+                "Lobbies created",
+                self.lobbies_created_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_lobbies_closed_total",
+                "Lobbies closed before starting",
+                self.lobbies_closed_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_lobby_joins_total",
+                "Successful lobby joins",
+                self.lobby_joins_total.load(Ordering::Relaxed),
+            ),
+            (
+                "cellgame_lobby_starts_total",
+                "Lobbies that started a room",
+                self.lobby_starts_total.load(Ordering::Relaxed),
             ),
         ];
         for (name, help, value) in counters {

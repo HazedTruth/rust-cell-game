@@ -3,8 +3,9 @@
 use bevy::prelude::*;
 use ewebsock::{Options, WsEvent, WsMessage, WsReceiver, WsSender};
 use protocol::{
-    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec, PROTOCOL_VERSION,
-    PlayerId, RoomId, ServerMessage, SlotId, Tick, WorldConfig,
+    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec, LobbyRequest,
+    LobbyStateData, LobbySummary, PROTOCOL_VERSION, PlayerId, RoomId, ServerMessage, SlotId, Tick,
+    WorldConfig,
 };
 
 use crate::netcode::{NetWorld, Predictor};
@@ -26,6 +27,49 @@ pub struct Session {
     pub tick_rate: u16,
     /// Token for resuming this slot after a disconnect.
     pub reconnect_token: Option<String>,
+}
+
+/// What the connection should do as soon as the WebSocket opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Resource)]
+pub enum ConnectionIntent {
+    /// Join the best available room immediately.
+    #[default]
+    QuickJoin,
+    /// Open the lobby browser.
+    Lobby,
+}
+
+/// Lobby browser and roster state.
+#[derive(Debug, Clone, Resource)]
+pub struct LobbyData {
+    /// Public lobbies from the latest list.
+    pub lobbies: Vec<LobbySummary>,
+    /// Current lobby, if the player joined one.
+    pub current: Option<LobbyStateData>,
+    /// Selected lobby index in the browser.
+    pub selected: usize,
+    /// Invite-code entry buffer.
+    pub code_input: String,
+    /// Whether the browser is capturing an invite code.
+    pub entering_code: bool,
+    /// Whether a newly created lobby disables bots.
+    pub human_only: bool,
+    /// Capacity for newly created lobbies.
+    pub max_players: u16,
+}
+
+impl Default for LobbyData {
+    fn default() -> Self {
+        Self {
+            lobbies: Vec::new(),
+            current: None,
+            selected: 0,
+            code_input: String::new(),
+            entering_code: false,
+            human_only: false,
+            max_players: 8,
+        }
+    }
 }
 
 /// Human-readable connection state shown by the UI.
@@ -102,12 +146,16 @@ impl Plugin for TransportPlugin {
             .init_resource::<DeathInfo>()
             .insert_non_send_resource(Transport::default())
             .init_resource::<PredictionClock>()
+            .init_resource::<ConnectionIntent>()
+            .init_resource::<LobbyData>()
+            .init_resource::<LobbyHeartbeat>()
             .add_systems(OnEnter(AppState::Connecting), connect_transport)
             .add_systems(OnEnter(AppState::MainMenu), disconnect_transport)
             .add_systems(
                 Update,
                 (
                     poll_transport.in_set(ClientSet::Network),
+                    lobby_heartbeat.in_set(ClientSet::Network),
                     predict_local.in_set(ClientSet::Simulate),
                 ),
             );
@@ -132,9 +180,16 @@ fn connect_transport(mut transport: NonSendMut<Transport>, mut status: ResMut<Co
     }
 }
 
-fn disconnect_transport(mut transport: NonSendMut<Transport>) {
+fn disconnect_transport(
+    mut transport: NonSendMut<Transport>,
+    mut lobbies: ResMut<LobbyData>,
+    mut session: ResMut<Session>,
+) {
     transport.clear();
     transport.reconnect_token = None;
+    lobbies.current = None;
+    lobbies.entering_code = false;
+    session.reconnect_token = None;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,7 +201,9 @@ fn poll_transport(
     mut status: ResMut<ConnectionStatus>,
     mut death: ResMut<DeathInfo>,
     mut next_state: ResMut<NextState<AppState>>,
+    mut lobbies: ResMut<LobbyData>,
     state: Res<State<AppState>>,
+    intent: Res<ConnectionIntent>,
     profile: Res<PlayerProfile>,
     time: Res<Time>,
 ) {
@@ -161,11 +218,19 @@ fn poll_transport(
 
     for event in events {
         match event {
-            WsEvent::Opened => {
-                status.info("Connected. Joining a room ...");
-                send_join(&mut transport, &profile);
-                next_state.set(AppState::QuickJoin);
-            }
+            WsEvent::Opened => match *intent {
+                ConnectionIntent::QuickJoin => {
+                    status.info("Connected. Joining a room ...");
+                    send_join(&mut transport, &profile);
+                    next_state.set(AppState::QuickJoin);
+                }
+                ConnectionIntent::Lobby => {
+                    status.info("Connected. Loading lobbies ...");
+                    send_hello(&mut transport, &profile);
+                    transport.send(&ClientMessage::Lobby(LobbyRequest::List));
+                    next_state.set(AppState::LobbyBrowser);
+                }
+            },
             WsEvent::Message(WsMessage::Text(text)) => match JsonCodec.decode(text.as_bytes()) {
                 Ok(message) => {
                     let was_welcome = matches!(message, ServerMessage::Welcome { .. });
@@ -178,7 +243,9 @@ fn poll_transport(
                         &mut session,
                         &mut status,
                         &mut death,
+                        &mut lobbies,
                         &mut next_state,
+                        *state.get(),
                         now,
                     );
                     if was_welcome {
@@ -203,8 +270,10 @@ fn poll_transport(
                 next_state.set(AppState::MainMenu);
             }
             WsEvent::Closed => {
-                if !status.is_error && *state.get() != AppState::MainMenu {
-                    status.info("Connection closed.");
+                if *state.get() != AppState::MainMenu {
+                    if !status.is_error {
+                        status.info("Connection closed.");
+                    }
                     next_state.set(AppState::MainMenu);
                 }
                 transport.clear();
@@ -222,7 +291,9 @@ fn handle_server_message(
     session: &mut Session,
     status: &mut ConnectionStatus,
     death: &mut DeathInfo,
+    lobbies: &mut LobbyData,
     next_state: &mut NextState<AppState>,
+    current_state: AppState,
     now: f32,
 ) {
     match message {
@@ -305,6 +376,9 @@ fn handle_server_message(
         }
         ServerMessage::Error { code, message } => {
             status.error(format!("{code:?}: {message}"));
+            if matches!(current_state, AppState::LobbyBrowser | AppState::LobbyRoom) {
+                return;
+            }
             transport.clear();
             next_state.set(AppState::MainMenu);
         }
@@ -313,10 +387,39 @@ fn handle_server_message(
             transport.clear();
             next_state.set(AppState::MainMenu);
         }
+        ServerMessage::LobbyList { lobbies: list } => {
+            lobbies.lobbies = list;
+            if lobbies.selected >= lobbies.lobbies.len() {
+                lobbies.selected = lobbies.lobbies.len().saturating_sub(1);
+            }
+            status.info(format!(
+                "Loaded {} public lobb{}.",
+                lobbies.lobbies.len(),
+                if lobbies.lobbies.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                }
+            ));
+            if current_state != AppState::LobbyRoom {
+                next_state.set(AppState::LobbyBrowser);
+            }
+        }
+        ServerMessage::LobbyState { lobby } => {
+            let in_progress = lobby.in_progress;
+            let name = lobby.name.clone();
+            lobbies.current = Some(lobby);
+            if in_progress {
+                status.info(format!("Starting {name} ..."));
+            } else {
+                status.info(format!("In lobby {name}."));
+            }
+            if current_state != AppState::LobbyRoom {
+                next_state.set(AppState::LobbyRoom);
+            }
+        }
         ServerMessage::PlayerJoined { .. }
         | ServerMessage::PlayerLeft { .. }
-        | ServerMessage::LobbyList { .. }
-        | ServerMessage::LobbyState { .. }
         | ServerMessage::Pong { .. } => {}
     }
 }
@@ -350,6 +453,32 @@ fn send_client_message(transport: &mut Transport, message: &ClientMessage) {
 #[derive(Debug, Default, Resource)]
 pub struct PredictionClock {
     accumulator: f32,
+}
+
+/// Sends periodic lobby heartbeats so idle browsers stay connected.
+#[derive(Debug, Default, Resource)]
+pub struct LobbyHeartbeat {
+    elapsed: f32,
+}
+
+fn lobby_heartbeat(
+    time: Res<Time>,
+    state: Res<State<AppState>>,
+    mut transport: NonSendMut<Transport>,
+    mut heartbeat: ResMut<LobbyHeartbeat>,
+) {
+    if !matches!(*state.get(), AppState::LobbyBrowser | AppState::LobbyRoom)
+        || !transport.is_connected()
+    {
+        heartbeat.elapsed = 0.0;
+        return;
+    }
+    heartbeat.elapsed += time.delta_secs();
+    if heartbeat.elapsed >= 10.0 {
+        heartbeat.elapsed = 0.0;
+        let client_time_ms = (time.elapsed_secs_f64() * 1_000.0) as u64;
+        transport.send(&ClientMessage::Ping { client_time_ms });
+    }
 }
 
 fn predict_local(
@@ -401,8 +530,8 @@ fn input_direction(keys: &ButtonInput<KeyCode>) -> protocol::Vec2 {
     protocol::Vec2::new(x, y)
 }
 
-/// Sends the join request immediately after the Hello frame.
-pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
+/// Sends the initial Hello frame.
+pub fn send_hello(transport: &mut Transport, profile: &PlayerProfile) {
     send_client_message(
         transport,
         &ClientMessage::Hello {
@@ -413,6 +542,11 @@ pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
             color: profile.color(),
         },
     );
+}
+
+/// Sends the join request immediately after the Hello frame.
+pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
+    send_hello(transport, profile);
     if let Some(token) = transport.reconnect_token.clone() {
         send_client_message(
             transport,

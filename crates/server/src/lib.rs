@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod connection;
+pub mod lobby;
 pub mod manager;
 pub mod metrics;
 pub mod pool;
@@ -19,12 +20,14 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 pub use crate::config::ServerConfig;
+use crate::lobby::LobbyManager;
 use crate::manager::RoomManager;
 use crate::metrics::Metrics;
 
 #[derive(Clone)]
 struct AppState {
     manager: Arc<RoomManager>,
+    lobbies: Arc<LobbyManager>,
     metrics: Arc<Metrics>,
 }
 
@@ -47,8 +50,14 @@ impl ServerHandle {
         let config = Arc::new(config);
         let metrics = Arc::new(Metrics::default());
         let manager = Arc::new(RoomManager::new(Arc::clone(&config), Arc::clone(&metrics)));
+        let lobbies = Arc::new(LobbyManager::new(
+            Arc::clone(&config),
+            Arc::clone(&metrics),
+            Arc::clone(&manager),
+        ));
         let state = AppState {
             manager,
+            lobbies,
             metrics: Arc::clone(&metrics),
         };
 
@@ -130,5 +139,7 @@ async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Resp
     let max_bytes = state.manager.config().max_client_message_bytes;
     ws.max_message_size(max_bytes)
         .max_frame_size(max_bytes)
-        .on_upgrade(move |socket| connection::handle_socket(socket, state.manager, state.metrics))
+        .on_upgrade(move |socket| {
+            connection::handle_socket(socket, state.manager, state.lobbies, state.metrics)
+        })
 }

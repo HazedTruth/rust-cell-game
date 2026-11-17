@@ -11,7 +11,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 use serde::{Deserialize, Serialize};
 
 /// Version of the logical message protocol.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Version of the shared content and tuning data.
 pub const CONTENT_VERSION: u16 = 1;
@@ -430,6 +430,11 @@ pub enum LobbyRequest {
         /// Maximum players.
         max_players: u16,
     },
+    /// Join a public lobby by ID.
+    Join {
+        /// Lobby identity.
+        lobby_id: LobbyId,
+    },
     /// Join a lobby by invite code.
     JoinByCode {
         /// Invite code.
@@ -633,6 +638,8 @@ pub struct LobbyMember {
 /// Detailed lobby state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyStateData {
+    /// Recipient player identity.
+    pub self_id: PlayerId,
     /// Lobby ID.
     pub id: LobbyId,
     /// Invite code.
@@ -672,6 +679,8 @@ pub enum ErrorCode {
     LobbyFull,
     /// Lobby is private.
     LobbyPrivate,
+    /// Lobby has already started.
+    LobbyInProgress,
     /// Player is not in a room.
     NotInRoom,
     /// Rate limit exceeded.
