@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod connection;
+pub mod gun_room;
 pub mod lobby;
 pub mod manager;
 pub mod metrics;

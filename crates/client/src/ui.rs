@@ -2,14 +2,15 @@
 
 use bevy::ecs::hierarchy::ChildSpawnerCommands;
 use bevy::prelude::*;
-use protocol::{ClientMessage, LobbyRequest, Visibility};
+use protocol::{ClientMessage, GameKind, GunRequest, LobbyRequest, Visibility};
 
+use crate::gun::{GunNetWorld, class_name};
 use crate::netcode::{NetWorld, Predictor};
 use crate::profile::{COLORS, PlayerProfile};
 use crate::transport::{
     ConnectionIntent, ConnectionStatus, DeathInfo, LobbyData, Session, Transport,
 };
-use crate::{AppState, ClientSet};
+use crate::{AppState, ClientSet, GameSelection};
 
 const TEXT: Color = Color::srgb(0.9, 0.93, 0.96);
 const MUTED: Color = Color::srgb(0.55, 0.62, 0.7);
@@ -24,6 +25,8 @@ struct MenuRoot;
 struct MenuNameText;
 #[derive(Component)]
 struct MenuColorText;
+#[derive(Component)]
+struct MenuGameText;
 #[derive(Component)]
 struct MenuSwatch;
 #[derive(Component)]
@@ -148,7 +151,7 @@ fn despawn<T: Component>(mut commands: Commands, roots: Query<Entity, With<T>>) 
     }
 }
 
-fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>) {
+fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>, selection: Res<GameSelection>) {
     commands
         .spawn((
             MenuRoot,
@@ -181,7 +184,11 @@ fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>) {
                 heading(panel, "CELL GAME", 44.0, TEXT);
                 heading(panel, "Local multiplayer prototype", 16.0, MUTED);
                 panel.spawn((
-                    Text::new("Game type: Cell (only available type)"),
+                    MenuGameText,
+                    Text::new(format!(
+                        "Game type: {}   [G to switch]",
+                        selection.game.label()
+                    )),
                     TextFont::from_font_size(15.0),
                     TextColor(ACCENT),
                 ));
@@ -236,6 +243,7 @@ fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>) {
                     });
                 heading(panel, "Press Enter to quick join", 22.0, TEXT);
                 heading(panel, "Press L to browse lobbies", 18.0, ACCENT);
+                heading(panel, "Press G to switch game type", 18.0, ACCENT);
                 panel.spawn((
                     MenuStatusText,
                     Text::new(""),
@@ -245,7 +253,7 @@ fn setup_menu(mut commands: Commands, profile: Res<PlayerProfile>) {
                 ));
                 heading(
                     panel,
-                    "Move with WASD or arrows. Eat smaller cells and food. Press Esc to leave.",
+                    "Cell: WASD/arrows to move. GunLvlUp: WASD/arrows move, mouse aim, click/Space fire.",
                     13.0,
                     MUTED,
                 );
@@ -275,7 +283,7 @@ fn setup_quick_join(mut commands: Commands) {
     );
 }
 
-fn setup_lobby_browser(mut commands: Commands) {
+fn setup_lobby_browser(mut commands: Commands, selection: Res<GameSelection>) {
     commands
         .spawn((
             LobbyBrowserRoot,
@@ -306,7 +314,8 @@ fn setup_lobby_browser(mut commands: Commands) {
             ))
             .with_children(|panel| {
                 heading(panel, "LOBBIES", 38.0, TEXT);
-                heading(panel, "Game type: Cell", 15.0, ACCENT);
+                let game_line = format!("New lobbies: {}", selection.game.label());
+                heading(panel, &game_line, 15.0, ACCENT);
                 panel.spawn((
                     LobbyBrowserText,
                     Text::new("Loading public lobbies ..."),
@@ -448,11 +457,19 @@ fn setup_hud(mut commands: Commands) {
         });
 }
 
-fn setup_death(mut commands: Commands, death: Res<DeathInfo>) {
-    let title = death.killer.as_ref().map_or_else(
-        || "You were eaten".to_owned(),
-        |killer| format!("You were eaten by {killer}"),
-    );
+fn setup_death(mut commands: Commands, death: Res<DeathInfo>, session: Res<Session>) {
+    let is_gun = session.game == Some(GameKind::GunLvlUp);
+    let title = if is_gun {
+        death.killer.as_ref().map_or_else(
+            || "Your tank was destroyed".to_owned(),
+            |killer| format!("Your tank was destroyed by {killer}"),
+        )
+    } else {
+        death.killer.as_ref().map_or_else(
+            || "You were eaten".to_owned(),
+            |killer| format!("You were eaten by {killer}"),
+        )
+    };
     commands
         .spawn((
             DeathRoot,
@@ -534,6 +551,7 @@ fn heading(parent: &mut ChildSpawnerCommands, value: &str, size: f32, color: Col
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut profile: ResMut<PlayerProfile>,
+    mut selection: ResMut<GameSelection>,
     mut intent: ResMut<ConnectionIntent>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
@@ -557,16 +575,30 @@ fn menu_input(
         *intent = ConnectionIntent::Lobby;
         next_state.set(AppState::Connecting);
     }
+    if keys.just_pressed(KeyCode::KeyG) {
+        selection.toggle();
+    }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_menu(
     profile: Res<PlayerProfile>,
     status: Res<ConnectionStatus>,
+    selection: Res<GameSelection>,
+    mut game_text: Query<
+        &mut Text,
+        (
+            With<MenuGameText>,
+            Without<MenuNameText>,
+            Without<MenuColorText>,
+            Without<MenuStatusText>,
+        ),
+    >,
     mut name_text: Query<
         &mut Text,
         (
             With<MenuNameText>,
+            Without<MenuGameText>,
             Without<MenuColorText>,
             Without<MenuStatusText>,
         ),
@@ -575,6 +607,7 @@ fn update_menu(
         &mut Text,
         (
             With<MenuColorText>,
+            Without<MenuGameText>,
             Without<MenuNameText>,
             Without<MenuStatusText>,
         ),
@@ -584,11 +617,18 @@ fn update_menu(
         (&mut Text, &mut TextColor),
         (
             With<MenuStatusText>,
+            Without<MenuGameText>,
             Without<MenuNameText>,
             Without<MenuColorText>,
         ),
     >,
 ) {
+    if let Ok(mut text) = game_text.single_mut() {
+        *text = Text::new(format!(
+            "Game type: {}   [G to switch]",
+            selection.game.label()
+        ));
+    }
     if let Ok(mut text) = name_text.single_mut() {
         *text = Text::new(format!("Name: {}   [A / D to change]", profile.name()));
     }
@@ -649,9 +689,10 @@ fn update_lobby_browser(
                     "bots allowed"
                 };
                 value.push_str(&format!(
-                    "{marker} {}. {}   {}/{}   {}   bots {}\n",
+                    "{marker} {}. {}   {}   {}/{}   {}   bots {}\n",
                     index + 1,
                     lobby.name,
+                    lobby.game.label(),
                     lobby.players,
                     lobby.max_players,
                     mode,
@@ -682,6 +723,7 @@ fn update_lobby_browser(
 fn lobby_browser_input(
     keys: Res<ButtonInput<KeyCode>>,
     profile: Res<PlayerProfile>,
+    selection: Res<GameSelection>,
     mut data: ResMut<LobbyData>,
     mut transport: NonSendMut<Transport>,
     mut status: ResMut<ConnectionStatus>,
@@ -752,6 +794,7 @@ fn lobby_browser_input(
             &mut status,
             &profile,
             &data,
+            selection.game,
             Visibility::Public,
         );
     }
@@ -761,6 +804,7 @@ fn lobby_browser_input(
             &mut status,
             &profile,
             &data,
+            selection.game,
             Visibility::Private,
         );
     }
@@ -783,9 +827,11 @@ fn send_create(
     status: &mut ConnectionStatus,
     profile: &PlayerProfile,
     data: &LobbyData,
+    game: GameKind,
     visibility: Visibility,
 ) {
     transport.send(&ClientMessage::Lobby(LobbyRequest::Create {
+        game,
         name: format!("{}'s lobby", profile.name()),
         visibility,
         human_only: data.human_only,
@@ -815,9 +861,10 @@ fn update_lobby_room(
                     Visibility::Private => "private",
                 };
                 let mut value = format!(
-                    "{}   [{visibility}]\nCode: {}   Game: Cell   Players: {}/{}\nHuman-only: {}   Bots: {}\n\nMembers:\n",
+                    "{}   [{visibility}]\nCode: {}   Game: {}   Players: {}/{}\nHuman-only: {}   Bots: {}\n\nMembers:\n",
                     lobby.name,
                     lobby.code,
+                    lobby.game.label(),
                     lobby.members.len(),
                     lobby.max_players,
                     if lobby.human_only { "yes" } else { "no" },
@@ -897,10 +944,11 @@ fn key_char(key: KeyCode) -> Option<char> {
     None
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_hud(
     net: Res<NetWorld>,
     predictor: Res<Predictor>,
+    gun: Res<GunNetWorld>,
     status: Res<ConnectionStatus>,
     session: Res<Session>,
     mut stats: Query<
@@ -929,59 +977,107 @@ fn update_hud(
     >,
 ) {
     if let Ok(mut text) = stats.single_mut() {
-        let mass = predictor.cell().map_or(0.0, |cell| cell.mass);
-        *text = Text::new(format!(
-            "You: {}   Mass: {:.0}   Tick: {}{}",
-            session
-                .player_id
-                .map_or("connecting".to_owned(), |id| format!("player {id}")),
-            mass,
-            net.tick().0,
-            predictor.cell().map_or(String::new(), |cell| format!(
-                "\nPos: {:.0}, {:.0}   Pending: {}   Corrections: {}",
-                cell.position.x,
-                cell.position.y,
-                predictor.pending_inputs(),
-                predictor.corrections()
-            ))
-        ));
+        if session.game == Some(GameKind::GunLvlUp) {
+            if let Some(tank) = gun.local_tank() {
+                *text = Text::new(format!(
+                    "{}   Level {}   HP {:.0}/{:.0}   XP {:.0}\nKills: {}   Stat points: {}   Tick: {}",
+                    class_name(tank.class),
+                    tank.level,
+                    tank.hp,
+                    tank.max_hp,
+                    tank.xp,
+                    tank.kills,
+                    tank.stat_points,
+                    gun.tick().0
+                ));
+            } else {
+                *text = Text::new("Waiting for tank state ...");
+            }
+        } else {
+            let mass = predictor.cell().map_or(0.0, |cell| cell.mass);
+            *text = Text::new(format!(
+                "You: {}   Mass: {:.0}   Tick: {}{}",
+                session
+                    .player_id
+                    .map_or("connecting".to_owned(), |id| format!("player {id}")),
+                mass,
+                net.tick().0,
+                predictor.cell().map_or(String::new(), |cell| format!(
+                    "\nPos: {:.0}, {:.0}   Pending: {}   Corrections: {}",
+                    cell.position.x,
+                    cell.position.y,
+                    predictor.pending_inputs(),
+                    predictor.corrections()
+                ))
+            ));
+        }
     }
     if let Ok(mut text) = status_text.single_mut() {
         *text = Text::new(status.text.clone());
     }
     if let Ok(mut text) = board.single_mut() {
         let mut value = String::from("Leaderboard\n");
-        let local_slot = net.local_slot();
-        for (index, entry) in net.leaderboard().iter().take(10).enumerate() {
-            let marker = if Some(entry.slot_id) == local_slot {
-                ">"
-            } else {
-                " "
-            };
-            value.push_str(&format!(
-                "{marker} {}. {}  {:.0}\n",
-                index + 1,
-                entry.name,
-                entry.mass
-            ));
+        if session.game == Some(GameKind::GunLvlUp) {
+            let local_slot = gun.local_slot();
+            for (index, entry) in gun.leaderboard().iter().take(10).enumerate() {
+                let marker = if Some(entry.slot_id) == local_slot {
+                    ">"
+                } else {
+                    " "
+                };
+                value.push_str(&format!(
+                    "{marker} {}. {}  Lv {}  {}\n",
+                    index + 1,
+                    entry.name,
+                    entry.level,
+                    entry.score
+                ));
+            }
+            if gun.leaderboard().is_empty() {
+                value.push_str("Waiting for scores...\n");
+            }
+            value.push_str(
+                "\nWASD/arrows move   Mouse aim   Click/Space fire\n1-8 upgrade   Q/E/C class   Esc leave",
+            );
+        } else {
+            let local_slot = net.local_slot();
+            for (index, entry) in net.leaderboard().iter().take(10).enumerate() {
+                let marker = if Some(entry.slot_id) == local_slot {
+                    ">"
+                } else {
+                    " "
+                };
+                value.push_str(&format!(
+                    "{marker} {}. {}  {:.0}\n",
+                    index + 1,
+                    entry.name,
+                    entry.mass
+                ));
+            }
+            if net.leaderboard().is_empty() {
+                value.push_str("Waiting for scores...\n");
+            }
+            value.push_str("\nWASD/arrows move   Esc leave");
         }
-        if net.leaderboard().is_empty() {
-            value.push_str("Waiting for scores...\n");
-        }
-        value.push_str("\nWASD/arrows move   Esc leave");
         *text = Text::new(value);
     }
 }
 
 fn update_death(
     net: Res<NetWorld>,
+    gun: Res<GunNetWorld>,
     death: Res<DeathInfo>,
     session: Res<Session>,
     mut text: Query<&mut Text, With<DeathRespawnText>>,
 ) {
     if let Ok(mut text) = text.single_mut() {
         let tick_rate = u64::from(session.tick_rate.max(1));
-        let remaining_ticks = death.available_at.0.saturating_sub(net.tick().0);
+        let current_tick = if session.game == Some(GameKind::GunLvlUp) {
+            gun.tick().0
+        } else {
+            net.tick().0
+        };
+        let remaining_ticks = death.available_at.0.saturating_sub(current_tick);
         let remaining_tenths = (remaining_ticks * 10).div_ceil(tick_rate);
         if remaining_ticks == 0 {
             *text = Text::new("Press Enter to respawn");
@@ -999,7 +1095,9 @@ fn death_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut transport: NonSendMut<Transport>,
     net: Res<NetWorld>,
+    gun: Res<GunNetWorld>,
     death: Res<DeathInfo>,
+    session: Res<Session>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
@@ -1007,8 +1105,17 @@ fn death_input(
         next_state.set(AppState::MainMenu);
         return;
     }
-    if keys.just_pressed(KeyCode::Enter) && net.tick().0 >= death.available_at.0 {
-        transport.send(&ClientMessage::Respawn);
+    let current_tick = if session.game == Some(GameKind::GunLvlUp) {
+        gun.tick().0
+    } else {
+        net.tick().0
+    };
+    if keys.just_pressed(KeyCode::Enter) && current_tick >= death.available_at.0 {
+        if session.game == Some(GameKind::GunLvlUp) {
+            transport.send(&ClientMessage::Gun(GunRequest::Respawn));
+        } else {
+            transport.send(&ClientMessage::Respawn);
+        }
     }
 }
 
@@ -1039,6 +1146,9 @@ fn update_browser_state(
     state: Res<State<AppState>>,
     net: Res<NetWorld>,
     predictor: Res<Predictor>,
+    gun: Res<GunNetWorld>,
+    session: Res<Session>,
+    selection: Res<GameSelection>,
 ) {
     use wasm_bindgen::JsValue;
     let Some(window) = web_sys::window() else {
@@ -1072,6 +1182,31 @@ fn update_browser_state(
         &values,
         &JsValue::from_str("mass"),
         &JsValue::from_f64(predictor.cell().map_or(0.0, |cell| cell.mass) as f64),
+    );
+    let _ = js_sys::Reflect::set(
+        &values,
+        &JsValue::from_str("game"),
+        &JsValue::from_str(session.game.unwrap_or(selection.game).label()),
+    );
+    let _ = js_sys::Reflect::set(
+        &values,
+        &JsValue::from_str("players"),
+        &JsValue::from_f64(gun.tanks().filter(|(_, tank)| tank.state.alive).count() as f64),
+    );
+    let _ = js_sys::Reflect::set(
+        &values,
+        &JsValue::from_str("bullets"),
+        &JsValue::from_f64(gun.bullets().count() as f64),
+    );
+    let _ = js_sys::Reflect::set(
+        &values,
+        &JsValue::from_str("polygons"),
+        &JsValue::from_f64(gun.polygons().count() as f64),
+    );
+    let _ = js_sys::Reflect::set(
+        &values,
+        &JsValue::from_str("localLevel"),
+        &JsValue::from_f64(gun.local_tank().map_or(0.0, |tank| f64::from(tank.level))),
     );
     let _ = js_sys::Reflect::set(
         &values,

@@ -1,19 +1,23 @@
 //! WebSocket transport and protocol dispatch.
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use ewebsock::{Options, WsEvent, WsMessage, WsReceiver, WsSender};
+use gunlvlup::content::{CLASS_FIGHTER, CLASS_SNIPER, CLASS_TWIN};
 use protocol::{
-    BotDifficulty, CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec,
-    LobbyRequest, LobbyStateData, LobbySummary, PROTOCOL_VERSION, PlayerId, RoomId, ServerMessage,
-    SlotId, Tick, WorldConfig,
+    BinaryCodec, BotDifficulty, CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, FrameKind,
+    GameKind, GunRequest, GunStat, JoinRequest, JsonCodec, LobbyRequest, LobbyStateData,
+    LobbySummary, PROTOCOL_VERSION, PlayerId, RoomId, ServerMessage, SlotId, Tick, WorldConfig,
 };
 
+use crate::GameSelection;
+use crate::gun::GunNetWorld;
 use crate::netcode::{NetWorld, Predictor};
 use crate::profile::PlayerProfile;
 use crate::{AppState, ClientSet};
 
 /// Estimated or confirmed server connection details.
-#[derive(Debug, Clone, Default, Resource)]
+#[derive(Debug, Clone, Resource)]
 pub struct Session {
     /// Assigned player identity.
     pub player_id: Option<PlayerId>,
@@ -23,10 +27,32 @@ pub struct Session {
     pub slot_id: Option<SlotId>,
     /// World configuration from `Welcome`.
     pub world: Option<WorldConfig>,
+    /// Game type of the current room.
+    pub game: Option<GameKind>,
+    /// Negotiated codec.
+    pub codec: CodecId,
+    /// WebSocket frame kind produced by the negotiated codec.
+    pub frame_kind: FrameKind,
     /// Authoritative tick rate.
     pub tick_rate: u16,
     /// Token for resuming this slot after a disconnect.
     pub reconnect_token: Option<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            player_id: None,
+            room_id: None,
+            slot_id: None,
+            world: None,
+            game: None,
+            codec: CodecId::Postcard,
+            frame_kind: FrameKind::Binary,
+            tick_rate: 0,
+            reconnect_token: None,
+        }
+    }
 }
 
 /// What the connection should do as soon as the WebSocket opens.
@@ -134,18 +160,31 @@ pub struct ReconnectState {
 }
 
 /// Non-send WebSocket state.
-#[derive(Default)]
 pub struct Transport {
     sender: Option<WsSender>,
     receiver: Option<WsReceiver>,
     url: String,
     reconnect_token: Option<String>,
+    codec: CodecId,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            sender: None,
+            receiver: None,
+            url: String::new(),
+            reconnect_token: None,
+            codec: CodecId::Postcard,
+        }
+    }
 }
 
 impl Transport {
     fn clear(&mut self) {
         self.sender = None;
         self.receiver = None;
+        self.codec = CodecId::Postcard;
     }
 }
 
@@ -159,6 +198,8 @@ impl Plugin for TransportPlugin {
             .init_resource::<DeathInfo>()
             .insert_non_send_resource(Transport::default())
             .init_resource::<PredictionClock>()
+            .init_resource::<GunInputClock>()
+            .init_resource::<GunNetWorld>()
             .init_resource::<ConnectionIntent>()
             .init_resource::<LobbyData>()
             .init_resource::<LobbyHeartbeat>()
@@ -174,6 +215,8 @@ impl Plugin for TransportPlugin {
                         .in_set(ClientSet::Network),
                     lobby_heartbeat.in_set(ClientSet::Network),
                     predict_local.in_set(ClientSet::Simulate),
+                    predict_gun_local.in_set(ClientSet::Simulate),
+                    send_gun_actions.in_set(ClientSet::Simulate),
                 ),
             );
     }
@@ -216,6 +259,7 @@ fn poll_transport(
     mut transport: NonSendMut<Transport>,
     mut net: ResMut<NetWorld>,
     mut predictor: ResMut<Predictor>,
+    mut gun: ResMut<GunNetWorld>,
     mut session: ResMut<Session>,
     mut status: ResMut<ConnectionStatus>,
     mut death: ResMut<DeathInfo>,
@@ -224,6 +268,7 @@ fn poll_transport(
     state: Res<State<AppState>>,
     intent: Res<ConnectionIntent>,
     profile: Res<PlayerProfile>,
+    selection: Res<GameSelection>,
     mut reconnect: ResMut<ReconnectState>,
     time: Res<Time>,
 ) {
@@ -241,7 +286,7 @@ fn poll_transport(
             WsEvent::Opened => match *intent {
                 ConnectionIntent::QuickJoin => {
                     status.info("Connected. Joining a room ...");
-                    send_join(&mut transport, &profile);
+                    send_join(&mut transport, &profile, selection.game);
                     next_state.set(AppState::QuickJoin);
                 }
                 ConnectionIntent::Lobby => {
@@ -260,6 +305,7 @@ fn poll_transport(
                         &mut transport,
                         &mut net,
                         &mut predictor,
+                        &mut gun,
                         &mut session,
                         &mut status,
                         &mut death,
@@ -278,9 +324,34 @@ fn poll_transport(
                 }
                 Err(error) => status.error(format!("Protocol error: {error}")),
             },
-            WsEvent::Message(WsMessage::Binary(_)) => {
-                status.error("Server sent an unsupported binary frame.");
-            }
+            WsEvent::Message(WsMessage::Binary(bytes)) => match BinaryCodec.decode(&bytes) {
+                Ok(message) => {
+                    let was_welcome = matches!(message, ServerMessage::Welcome { .. });
+                    let was_error = matches!(message, ServerMessage::Error { .. });
+                    handle_server_message(
+                        message,
+                        &mut transport,
+                        &mut net,
+                        &mut predictor,
+                        &mut gun,
+                        &mut session,
+                        &mut status,
+                        &mut death,
+                        &mut lobbies,
+                        &mut next_state,
+                        *state.get(),
+                        now,
+                    );
+                    if was_welcome {
+                        transport.reconnect_token = session.reconnect_token.clone();
+                        reconnect.attempts = 0;
+                    } else if was_error {
+                        transport.reconnect_token = None;
+                        session.reconnect_token = None;
+                    }
+                }
+                Err(error) => status.error(format!("Protocol error: {error}")),
+            },
             WsEvent::Message(WsMessage::Unknown(kind)) => {
                 status.error(format!("Server sent an unknown frame: {kind}"));
             }
@@ -336,6 +407,7 @@ fn handle_server_message(
     transport: &mut Transport,
     net: &mut NetWorld,
     predictor: &mut Predictor,
+    gun: &mut GunNetWorld,
     session: &mut Session,
     status: &mut ConnectionStatus,
     death: &mut DeathInfo,
@@ -350,10 +422,10 @@ fn handle_server_message(
             room_id,
             slot_id,
             reconnect_token,
-            game: _,
+            game,
             protocol_version: _,
             content_version: _,
-            codec: _,
+            codec,
             tick_rate,
             world,
         } => {
@@ -361,10 +433,22 @@ fn handle_server_message(
             session.room_id = Some(room_id);
             session.slot_id = Some(slot_id);
             session.world = Some(world.clone());
+            session.game = Some(game);
+            session.codec = codec;
+            session.frame_kind = codec_frame_kind(codec);
             session.tick_rate = tick_rate;
             session.reconnect_token = reconnect_token;
-            net.set_world_config(&world, slot_id);
-            predictor.set_config(net.sim_config().clone());
+            transport.codec = codec;
+            if game == GameKind::GunLvlUp {
+                gun.clear();
+                gun.set_local_slot(slot_id);
+                net.clear();
+                predictor.clear();
+            } else {
+                gun.clear();
+                net.set_world_config(&world, slot_id);
+                predictor.set_config(net.sim_config().clone());
+            }
             status.info(format!("Joined room {room_id}. Loading world ..."));
         }
         ServerMessage::WorldInit { tick, cells, food } => {
@@ -466,9 +550,80 @@ fn handle_server_message(
                 next_state.set(AppState::LobbyRoom);
             }
         }
+        ServerMessage::GunWorldInit {
+            tick,
+            config,
+            tanks,
+            bullets,
+            polygons,
+        } => {
+            gun.apply_world_init(tick, config, tanks, bullets, polygons, now);
+            net.clear();
+            predictor.clear();
+            death.killer = None;
+            death.available_at = Tick(0);
+            status.info("Playing. WASD or arrows to move, mouse to aim, click or Space to fire.");
+            next_state.set(AppState::Playing);
+        }
+        ServerMessage::GunSnapshot {
+            tick,
+            acked_input_seq,
+            tanks_added,
+            tanks_updated,
+            tanks_removed,
+            bullets_added,
+            bullets_updated,
+            bullets_removed,
+            polygons_added,
+            polygons_updated,
+            polygons_removed,
+            events,
+        } => {
+            gun.apply_snapshot(
+                tick,
+                acked_input_seq,
+                tanks_added,
+                tanks_updated,
+                tanks_removed,
+                bullets_added,
+                bullets_updated,
+                bullets_removed,
+                polygons_added,
+                polygons_updated,
+                polygons_removed,
+                events,
+                now,
+            );
+        }
+        ServerMessage::GunLeaderboard { entries } => gun.apply_leaderboard(entries),
+        ServerMessage::GunDied {
+            killer_name,
+            respawn_available_at,
+        } => {
+            gun.mark_local_dead();
+            predictor.clear();
+            death.killer = killer_name;
+            death.available_at = respawn_available_at;
+            status.info("Your tank was destroyed. Press Enter to respawn when ready.");
+            next_state.set(AppState::Dead);
+        }
+        ServerMessage::GunRespawned { tank } => {
+            gun.apply_respawn(tank, now);
+            death.killer = None;
+            death.available_at = Tick(0);
+            status.info("Respawned. WASD or arrows to move, mouse to aim, click or Space to fire.");
+            next_state.set(AppState::Playing);
+        }
         ServerMessage::PlayerJoined { .. }
         | ServerMessage::PlayerLeft { .. }
         | ServerMessage::Pong { .. } => {}
+    }
+}
+
+fn codec_frame_kind(codec: CodecId) -> FrameKind {
+    match codec {
+        CodecId::Json => FrameKind::Text,
+        CodecId::Postcard => FrameKind::Binary,
     }
 }
 
@@ -525,14 +680,25 @@ fn update_reconnecting(
 }
 
 fn send_client_message(transport: &mut Transport, message: &ClientMessage) {
-    let Ok(bytes) = JsonCodec.encode(message) else {
-        return;
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return;
+    let frame = match transport.codec {
+        CodecId::Json => {
+            let Ok(bytes) = JsonCodec.encode(message) else {
+                return;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                return;
+            };
+            WsMessage::Text(text)
+        }
+        CodecId::Postcard => {
+            let Ok(bytes) = BinaryCodec.encode(message) else {
+                return;
+            };
+            WsMessage::Binary(bytes)
+        }
     };
     if let Some(sender) = transport.sender.as_mut() {
-        sender.send(WsMessage::Text(text));
+        sender.send(frame);
     }
 }
 
@@ -540,6 +706,22 @@ fn send_client_message(transport: &mut Transport, message: &ClientMessage) {
 #[derive(Debug, Default, Resource)]
 pub struct PredictionClock {
     accumulator: f32,
+}
+
+/// Accumulates fixed GunLvlUp input steps and assigns sequence numbers.
+#[derive(Debug, Resource)]
+pub struct GunInputClock {
+    accumulator: f32,
+    next_seq: u32,
+}
+
+impl Default for GunInputClock {
+    fn default() -> Self {
+        Self {
+            accumulator: 0.0,
+            next_seq: 1,
+        }
+    }
 }
 
 /// Sends periodic lobby heartbeats so idle browsers stay connected.
@@ -577,7 +759,10 @@ fn predict_local(
     state: Res<State<AppState>>,
     time: Res<Time>,
 ) {
-    if *state.get() != AppState::Playing || !transport.is_connected() {
+    if *state.get() != AppState::Playing
+        || !transport.is_connected()
+        || session.game == Some(GameKind::GunLvlUp)
+    {
         return;
     }
     let tick_rate = if session.tick_rate == 0 {
@@ -596,6 +781,128 @@ fn predict_local(
                 move_dir: command.direction,
             });
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_gun_local(
+    mut transport: NonSendMut<Transport>,
+    mut gun: ResMut<GunNetWorld>,
+    mut clock: ResMut<GunInputClock>,
+    session: Res<Session>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    state: Res<State<AppState>>,
+    time: Res<Time>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+) {
+    if *state.get() != AppState::Playing
+        || session.game != Some(GameKind::GunLvlUp)
+        || !transport.is_connected()
+    {
+        return;
+    }
+    let Some(local) = gun.local_tank().filter(|tank| tank.alive) else {
+        return;
+    };
+    let tick_rate = if session.tick_rate == 0 {
+        30.0
+    } else {
+        f32::from(session.tick_rate)
+    };
+    let interval = 1.0 / tick_rate;
+    clock.accumulator = (clock.accumulator + time.delta_secs()).min(0.25);
+    let move_dir = input_direction(&keys);
+    let aim = cursor_aim(&cameras, &windows, local.pos).unwrap_or(local.aim);
+    let firing = mouse.pressed(MouseButton::Left) || keys.pressed(KeyCode::Space);
+    while clock.accumulator >= interval {
+        clock.accumulator -= interval;
+        gun.predict_local(move_dir, aim, interval);
+        let seq = clock.next_seq;
+        clock.next_seq = clock.next_seq.wrapping_add(1);
+        transport.send(&ClientMessage::Gun(GunRequest::Input {
+            seq,
+            move_dir,
+            aim,
+            firing,
+        }));
+    }
+}
+
+fn cursor_aim(
+    cameras: &Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    windows: &Query<&Window, With<PrimaryWindow>>,
+    target: protocol::Vec2,
+) -> Option<f32> {
+    let window = windows.single().ok()?;
+    let cursor = window.cursor_position()?;
+    let (camera, transform) = cameras.single().ok()?;
+    let world = camera.viewport_to_world_2d(transform, cursor).ok()?;
+    let delta = world - bevy::math::Vec2::new(target.x, target.y);
+    if delta.length_squared() < 0.0001 {
+        None
+    } else {
+        Some(delta.y.atan2(delta.x))
+    }
+}
+
+fn send_gun_actions(
+    keys: Res<ButtonInput<KeyCode>>,
+    state: Res<State<AppState>>,
+    session: Res<Session>,
+    mut transport: NonSendMut<Transport>,
+) {
+    if session.game != Some(GameKind::GunLvlUp)
+        || !matches!(*state.get(), AppState::Playing | AppState::Dead)
+        || !transport.is_connected()
+    {
+        return;
+    }
+    for key in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+    ] {
+        if keys.just_pressed(key) {
+            if let Some(stat) = gun_stat_for_digit(key) {
+                transport.send(&ClientMessage::Gun(GunRequest::UpgradeStat { stat }));
+            }
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyQ) {
+        transport.send(&ClientMessage::Gun(GunRequest::ChooseClass {
+            class: CLASS_FIGHTER,
+        }));
+    }
+    if keys.just_pressed(KeyCode::KeyE) {
+        transport.send(&ClientMessage::Gun(GunRequest::ChooseClass {
+            class: CLASS_SNIPER,
+        }));
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        transport.send(&ClientMessage::Gun(GunRequest::ChooseClass {
+            class: CLASS_TWIN,
+        }));
+    }
+}
+
+fn gun_stat_for_digit(key: KeyCode) -> Option<GunStat> {
+    match key {
+        KeyCode::Digit1 => Some(GunStat::HealthRegen),
+        KeyCode::Digit2 => Some(GunStat::MaxHealth),
+        KeyCode::Digit3 => Some(GunStat::BodyDamage),
+        KeyCode::Digit4 => Some(GunStat::BulletSpeed),
+        KeyCode::Digit5 => Some(GunStat::BulletPenetration),
+        KeyCode::Digit6 => Some(GunStat::BulletDamage),
+        KeyCode::Digit7 => Some(GunStat::Reload),
+        KeyCode::Digit8 => Some(GunStat::MovementSpeed),
+        _ => None,
     }
 }
 
@@ -624,7 +931,7 @@ pub fn send_hello(transport: &mut Transport, profile: &PlayerProfile) {
         &ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             content_version: CONTENT_VERSION,
-            codec: CodecId::Json,
+            codec: CodecId::Postcard,
             name: profile.name().to_owned(),
             color: profile.color(),
         },
@@ -632,7 +939,7 @@ pub fn send_hello(transport: &mut Transport, profile: &PlayerProfile) {
 }
 
 /// Sends the join request immediately after the Hello frame.
-pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
+pub fn send_join(transport: &mut Transport, profile: &PlayerProfile, game: GameKind) {
     send_hello(transport, profile);
     if let Some(token) = transport.reconnect_token.clone() {
         send_client_message(
@@ -640,7 +947,10 @@ pub fn send_join(transport: &mut Transport, profile: &PlayerProfile) {
             &ClientMessage::Join(JoinRequest::Reconnect { token }),
         );
     } else {
-        send_client_message(transport, &ClientMessage::Join(JoinRequest::QuickJoin));
+        send_client_message(
+            transport,
+            &ClientMessage::Join(JoinRequest::QuickJoinGame { game }),
+        );
     }
 }
 

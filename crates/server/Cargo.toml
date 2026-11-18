@@ -13,6 +13,7 @@ axum.workspace = true
 bot = { path = "../bot" }
 cell = { path = "../cell" }
 crossbeam-channel.workspace = true
+gunlvlup = { path = "../gunlvlup" }
 futures-util.workspace = true
 protocol = { path = "../protocol" }
 rand.workspace = true

@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::Sender;
-use protocol::{Color, ErrorCode, PlayerId, RoomId, SlotId};
+use protocol::{CodecId, Color, ErrorCode, GameKind, PlayerId, RoomId, SlotId};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use crate::config::ServerConfig;
+use crate::gun_room::GunRoom;
 use crate::metrics::Metrics;
 use crate::pool::{WorkerJob, WorkerPool};
-use crate::room::{self, JoinError, Outbound, Room, RoomCommand, RoomOptions};
+use crate::room::{self, JoinError, Outbound, Room, RoomCommand, RoomLike, RoomOptions};
 
 /// Error returned when quick join or reconnect cannot be completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,7 @@ struct ManagedRoom {
     wake_tx: Sender<WorkerJob>,
     players: BTreeSet<PlayerId>,
     open_to_quick_join: bool,
+    game: GameKind,
 }
 
 struct ManagerInner {
@@ -139,12 +141,15 @@ impl RoomManager {
         &self.metrics
     }
 
-    /// Finds or creates a room and adds the player to it, or reconnects by token.
+    /// Finds or creates a room for a game and adds the player, or reconnects by token.
+    #[allow(clippy::too_many_arguments)]
     pub async fn quick_join(
         &self,
         player_id: PlayerId,
         name: String,
         color: Color,
+        codec: CodecId,
+        game: GameKind,
         reconnect_token: Option<String>,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<RoomSession, JoinFailure> {
@@ -163,7 +168,15 @@ impl RoomManager {
                 }
             }
             return self
-                .add_to_room(room_id, player_id, name, color, Some(token), outbound)
+                .add_to_room(
+                    room_id,
+                    player_id,
+                    name,
+                    color,
+                    codec,
+                    Some(token),
+                    outbound,
+                )
                 .await;
         }
 
@@ -176,11 +189,13 @@ impl RoomManager {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             prune_closed(&mut inner);
-            let max_players = usize::from(self.config.sim.world.max_players);
+            let max_players = usize::from(self.config.max_players_for(game));
             inner
                 .rooms
                 .iter()
-                .filter(|(_, room)| room.open_to_quick_join && room.players.len() < max_players)
+                .filter(|(_, room)| {
+                    room.open_to_quick_join && room.game == game && room.players.len() < max_players
+                })
                 .map(|(&room_id, _)| room_id)
                 .collect::<Vec<_>>()
         };
@@ -192,6 +207,7 @@ impl RoomManager {
                     player_id,
                     name.clone(),
                     color,
+                    codec,
                     None,
                     outbound.clone(),
                 )
@@ -203,9 +219,37 @@ impl RoomManager {
             }
         }
 
-        let room_id = self.create_room(RoomOptions::default(), true)?;
-        self.add_to_room(room_id, player_id, name, color, None, outbound)
+        let room_id = self.create_room(
+            RoomOptions {
+                game,
+                ..RoomOptions::default()
+            },
+            true,
+        )?;
+        self.add_to_room(room_id, player_id, name, color, codec, None, outbound)
             .await
+    }
+
+    /// Finds or creates a cell room for a player.
+    pub async fn quick_join_cell(
+        &self,
+        player_id: PlayerId,
+        name: String,
+        color: Color,
+        codec: CodecId,
+        reconnect_token: Option<String>,
+        outbound: mpsc::Sender<Outbound>,
+    ) -> Result<RoomSession, JoinFailure> {
+        self.quick_join(
+            player_id,
+            name,
+            color,
+            codec,
+            GameKind::Cell,
+            reconnect_token,
+            outbound,
+        )
+        .await
     }
 
     /// Creates a room reserved for a lobby; quick join will not place strangers into it.
@@ -220,18 +264,21 @@ impl RoomManager {
         player_id: PlayerId,
         name: String,
         color: Color,
+        codec: CodecId,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<RoomSession, JoinFailure> {
-        self.add_to_room(room_id, player_id, name, color, None, outbound)
+        self.add_to_room(room_id, player_id, name, color, codec, None, outbound)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn add_to_room(
         &self,
         room_id: RoomId,
         player_id: PlayerId,
         name: String,
         color: Color,
+        codec: CodecId,
         reconnect_token: Option<String>,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<RoomSession, JoinFailure> {
@@ -248,6 +295,7 @@ impl RoomManager {
                     player_id,
                     name,
                     color,
+                    codec,
                     reconnect_token,
                     outbound,
                     reply: reply_tx,
@@ -320,22 +368,37 @@ impl RoomManager {
             .ok_or(JoinFailure::Internal)?;
 
         let (command_tx, command_rx) = mpsc::channel(self.config.inbound_queue_capacity);
-        let room = Room::new_with_options(
-            room_id,
-            Arc::clone(&self.config),
-            Arc::clone(&self.metrics),
-            inner.next_seed,
-            command_rx,
-            options,
-        )
-        .map_err(|_| JoinFailure::Internal)?;
+        let room: Box<dyn RoomLike> = match options.game {
+            GameKind::Cell => Box::new(
+                Room::new_with_options(
+                    room_id,
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.metrics),
+                    inner.next_seed,
+                    command_rx,
+                    options,
+                )
+                .map_err(|_| JoinFailure::Internal)?,
+            ),
+            GameKind::GunLvlUp => Box::new(
+                GunRoom::new_with_options(
+                    room_id,
+                    Arc::clone(&self.config),
+                    Arc::clone(&self.metrics),
+                    inner.next_seed,
+                    command_rx,
+                    options,
+                )
+                .map_err(|_| JoinFailure::Internal)?,
+            ),
+        };
         let wake_tx = self
             .workers
             .sender(worker_index)
             .ok_or(JoinFailure::Internal)?
             .clone();
         wake_tx
-            .send(WorkerJob::Room(Box::new(room)))
+            .send(WorkerJob::Room(room))
             .map_err(|_| JoinFailure::Internal)?;
 
         inner.next_room_id = next_room_id;
@@ -349,6 +412,7 @@ impl RoomManager {
                 wake_tx,
                 players: BTreeSet::new(),
                 open_to_quick_join,
+                game: options.game,
             },
         );
         self.metrics.room_created();

@@ -89,18 +89,21 @@ impl Plugin for RenderPlugin {
                 Update,
                 (sync_world_visuals, sync_entities)
                     .chain()
-                    .run_if(in_gameplay)
+                    .run_if(in_cell_gameplay)
                     .in_set(ClientSet::Render),
             )
             .add_systems(
                 Update,
-                follow_camera.run_if(in_gameplay).in_set(ClientSet::Camera),
+                follow_camera
+                    .run_if(in_cell_gameplay)
+                    .in_set(ClientSet::Camera),
             );
     }
 }
 
-fn in_gameplay(state: Res<State<AppState>>) -> bool {
+fn in_cell_gameplay(state: Res<State<AppState>>, session: Res<Session>) -> bool {
     matches!(state.get(), AppState::Playing | AppState::Dead)
+        && session.game != Some(protocol::GameKind::GunLvlUp)
 }
 
 fn spawn_camera(mut commands: Commands) {

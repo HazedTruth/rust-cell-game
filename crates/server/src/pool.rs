@@ -10,12 +10,12 @@ use protocol::RoomId;
 
 use crate::config::ServerConfig;
 use crate::metrics::Metrics;
-use crate::room::Room;
+use crate::room::RoomLike;
 
 /// A unit of work for a room worker.
 pub enum WorkerJob {
     /// A new room assigned to this worker.
-    Room(Box<Room>),
+    Room(Box<dyn RoomLike>),
     /// A room has queued commands ready to drain.
     Wake(RoomId),
 }
@@ -69,14 +69,14 @@ fn run_worker(
     metrics: &Metrics,
 ) {
     let tick_interval = Duration::from_secs_f64(1.0 / f64::from(config.sim.world.tick_rate));
-    let mut rooms: BTreeMap<RoomId, Room> = BTreeMap::new();
+    let mut rooms: BTreeMap<RoomId, Box<dyn RoomLike>> = BTreeMap::new();
     let mut next_tick = Instant::now() + tick_interval;
 
     loop {
         let timeout = next_tick.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(timeout) {
             Ok(WorkerJob::Room(room)) => {
-                rooms.insert(room.id(), *room);
+                rooms.insert(room.id(), room);
             }
             Ok(WorkerJob::Wake(room_id)) => {
                 if let Some(room) = rooms.get_mut(&room_id) {

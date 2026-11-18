@@ -13,6 +13,12 @@ pub const DEFAULT_THINK_RATE_HZ: u16 = 5;
 
 const _: () = assert!(DEFAULT_THINK_RATE_HZ < cell::TICK_RATE_HZ);
 
+/// Generic controller seam that maps a simulation view to an action.
+pub trait BotController<V, A> {
+    /// Advances one simulation tick and returns the action to apply.
+    fn tick(&mut self, view: &V) -> A;
+}
+
 /// Tunable bot behavior parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Difficulty {
@@ -358,6 +364,156 @@ impl BotBrain {
         let span = u64::from(self.latency.jitter_ticks).saturating_add(1);
         let value = (f64::from(unit_f32(&mut self.latency_seed)) * span as f64) as u64;
         u32::try_from(value.min(u64::from(self.latency.jitter_ticks))).unwrap_or(0)
+    }
+}
+
+impl BotController<BotView, Vec2> for BotBrain {
+    fn tick(&mut self, view: &BotView) -> Vec2 {
+        BotBrain::tick(self, view)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingGunPerception {
+    due_tick: u64,
+    view: gunlvlup::BotView,
+}
+
+#[derive(Debug, Clone)]
+struct PendingGunIntent {
+    due_tick: u64,
+    intent: gunlvlup::GunBotIntent,
+}
+
+/// Stateful GunLvlUp bot controller.
+#[derive(Debug, Clone)]
+pub struct GunBotController {
+    difficulty: BotDifficulty,
+    latency: Latency,
+    think_interval_ticks: u32,
+    ticks_until_think: u32,
+    seed: u64,
+    latency_seed: u64,
+    tick_count: u64,
+    current: gunlvlup::GunBotIntent,
+    pending_perceptions: VecDeque<PendingGunPerception>,
+    pending_intents: VecDeque<PendingGunIntent>,
+}
+
+impl GunBotController {
+    /// Creates a controller with the default GunLvlUp think rate.
+    #[must_use]
+    pub fn new(difficulty: BotDifficulty, seed: u64) -> Self {
+        Self::with_latency(difficulty, seed, Latency::ZERO, 30)
+    }
+
+    /// Creates a controller with simulated perception and input latency.
+    #[must_use]
+    pub fn with_latency(
+        difficulty: BotDifficulty,
+        seed: u64,
+        latency: Latency,
+        tick_rate: u16,
+    ) -> Self {
+        let think_rate_hz = u32::from(DEFAULT_THINK_RATE_HZ);
+        let tick_rate = u32::from(tick_rate.max(1));
+        Self {
+            difficulty,
+            latency,
+            think_interval_ticks: (tick_rate / think_rate_hz).max(1),
+            ticks_until_think: 0,
+            seed,
+            latency_seed: seed ^ 0x6c75_6e6c_766c_7570,
+            tick_count: 0,
+            current: gunlvlup::GunBotIntent::default(),
+            pending_perceptions: VecDeque::new(),
+            pending_intents: VecDeque::new(),
+        }
+    }
+
+    /// Difficulty preset used by this controller.
+    #[must_use]
+    pub const fn difficulty(&self) -> BotDifficulty {
+        self.difficulty
+    }
+
+    fn schedule_intent(&mut self, intent: gunlvlup::GunBotIntent) {
+        let delay = u64::from(self.latency.input_delay_ticks)
+            .saturating_add(u64::from(self.jitter_ticks()));
+        if delay == 0 {
+            self.current = intent;
+        } else {
+            self.pending_intents.push_back(PendingGunIntent {
+                due_tick: self.tick_count.saturating_add(delay),
+                intent,
+            });
+        }
+    }
+
+    fn jitter_ticks(&mut self) -> u32 {
+        if self.latency.jitter_ticks == 0 {
+            return 0;
+        }
+        let span = u64::from(self.latency.jitter_ticks).saturating_add(1);
+        let value = (f64::from(unit_f32(&mut self.latency_seed)) * span as f64) as u64;
+        u32::try_from(value.min(u64::from(self.latency.jitter_ticks))).unwrap_or(0)
+    }
+}
+
+impl BotController<gunlvlup::BotView, gunlvlup::GunBotIntent> for GunBotController {
+    fn tick(&mut self, view: &gunlvlup::BotView) -> gunlvlup::GunBotIntent {
+        if view.self_tank.as_ref().is_none_or(|tank| !tank.alive) {
+            self.current = gunlvlup::GunBotIntent::default();
+            self.ticks_until_think = 0;
+            self.pending_perceptions.clear();
+            self.pending_intents.clear();
+            return self.current.clone();
+        }
+        self.tick_count = self.tick_count.saturating_add(1);
+
+        while self
+            .pending_perceptions
+            .front()
+            .is_some_and(|pending| pending.due_tick <= self.tick_count)
+        {
+            let Some(pending) = self.pending_perceptions.pop_front() else {
+                break;
+            };
+            let intent = gunlvlup::decide_bot(&pending.view, self.difficulty, &mut self.seed);
+            self.schedule_intent(intent);
+        }
+
+        while self
+            .pending_intents
+            .front()
+            .is_some_and(|pending| pending.due_tick <= self.tick_count)
+        {
+            let Some(pending) = self.pending_intents.pop_front() else {
+                break;
+            };
+            self.current = pending.intent;
+        }
+
+        if self.ticks_until_think == 0 {
+            self.ticks_until_think = self.think_interval_ticks;
+            let perception_delay = u64::from(self.latency.perception_delay_ticks)
+                .saturating_add(u64::from(self.jitter_ticks()));
+            if perception_delay == 0 {
+                let intent = gunlvlup::decide_bot(view, self.difficulty, &mut self.seed);
+                self.schedule_intent(intent);
+            } else {
+                self.pending_perceptions.push_back(PendingGunPerception {
+                    due_tick: self.tick_count.saturating_add(perception_delay),
+                    view: view.clone(),
+                });
+            }
+        }
+
+        if self.ticks_until_think > 0 {
+            self.ticks_until_think -= 1;
+        }
+
+        self.current.clone()
     }
 }
 

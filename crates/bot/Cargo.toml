@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 cell = { path = "../cell" }
+gunlvlup = { path = "../gunlvlup" }
 protocol = { path = "../protocol" }

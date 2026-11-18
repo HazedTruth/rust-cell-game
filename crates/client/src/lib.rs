@@ -3,6 +3,7 @@
 //! The same application code builds natively for development and for
 //! `wasm32-unknown-unknown` in the browser.
 
+pub mod gun;
 pub mod netcode;
 pub mod profile;
 pub mod render;
@@ -11,7 +12,9 @@ pub mod ui;
 
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
+use protocol::GameKind;
 
+use crate::gun::GunPlugin;
 use crate::netcode::{NetWorld, Predictor};
 use crate::profile::PlayerProfile;
 use crate::render::RenderPlugin;
@@ -55,6 +58,32 @@ pub enum ClientSet {
     Ui,
 }
 
+/// Game type selected in the main menu.
+#[derive(Debug, Clone, Copy, Resource)]
+pub struct GameSelection {
+    /// Selected game type.
+    pub game: GameKind,
+}
+
+impl Default for GameSelection {
+    fn default() -> Self {
+        Self {
+            game: GameKind::Cell,
+        }
+    }
+}
+
+impl GameSelection {
+    /// Switches to the next available game type.
+    pub fn toggle(&mut self) {
+        let index = GameKind::ALL
+            .iter()
+            .position(|game| *game == self.game)
+            .unwrap_or(0);
+        self.game = GameKind::ALL[(index + 1) % GameKind::ALL.len()];
+    }
+}
+
 /// Returns the protocol version the client was built against.
 #[must_use]
 pub fn protocol_version() -> u16 {
@@ -78,6 +107,7 @@ pub fn build_app() -> App {
     .insert_resource(ClearColor(Color::srgb(0.035, 0.055, 0.075)))
     .init_state::<AppState>()
     .init_resource::<PlayerProfile>()
+    .init_resource::<GameSelection>()
     .init_resource::<NetWorld>()
     .init_resource::<Predictor>()
     .configure_sets(
@@ -91,7 +121,7 @@ pub fn build_app() -> App {
         )
             .chain(),
     )
-    .add_plugins((TransportPlugin, RenderPlugin, UiPlugin));
+    .add_plugins((TransportPlugin, GunPlugin, RenderPlugin, UiPlugin));
     app
 }
 
@@ -116,6 +146,6 @@ mod tests {
 
     #[test]
     fn reports_protocol_version() {
-        assert_eq!(protocol_version(), 3);
+        assert_eq!(protocol_version(), 4);
     }
 }

@@ -5,15 +5,15 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use protocol::{
-    BotDifficulty, Color, ErrorCode, GameKind, JsonCodec, LobbyId, LobbyMember, LobbyStateData,
-    LobbySummary, PlayerId, ServerCodec, ServerMessage, Visibility,
+    BotDifficulty, CodecId, Color, ErrorCode, GameKind, LobbyId, LobbyMember, LobbyStateData,
+    LobbySummary, PlayerId, ServerMessage, Visibility,
 };
 use tokio::sync::mpsc;
 
 use crate::config::ServerConfig;
 use crate::manager::{RoomManager, RoomSession};
 use crate::metrics::Metrics;
-use crate::room::{Outbound, RoomOptions};
+use crate::room::{Outbound, RoomOptions, encode_outbound};
 
 const CODE_LEN: usize = 5;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -88,6 +88,8 @@ pub struct LobbyPlayer {
     pub name: String,
     /// Display color.
     pub color: Color,
+    /// Codec negotiated by the connection.
+    pub codec: CodecId,
     /// Encoded outbound queue for lobby state broadcasts.
     pub outbound: mpsc::Sender<Outbound>,
 }
@@ -121,6 +123,7 @@ pub struct LobbyMembership {
 struct Member {
     name: String,
     color: Color,
+    codec: CodecId,
     ready: bool,
     host: bool,
     outbound: mpsc::Sender<Outbound>,
@@ -195,6 +198,7 @@ struct StartMember {
     player_id: PlayerId,
     name: String,
     color: Color,
+    codec: CodecId,
     outbound: mpsc::Sender<Outbound>,
 }
 
@@ -235,9 +239,11 @@ impl LobbyManager {
     }
 
     /// Creates a lobby and makes the player its host.
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         &self,
         player: LobbyPlayer,
+        game: GameKind,
         name: String,
         visibility: Visibility,
         human_only: bool,
@@ -246,7 +252,7 @@ impl LobbyManager {
     ) -> Result<LobbyMembership, LobbyFailure> {
         let name =
             validate_lobby_name(&name, self.config.max_name_chars).ok_or(LobbyFailure::Invalid)?;
-        let room_limit = self.config.sim.world.max_players;
+        let room_limit = self.config.max_players_for(game);
         if max_players == 0 || max_players > room_limit {
             return Err(LobbyFailure::Invalid);
         }
@@ -275,6 +281,7 @@ impl LobbyManager {
             Member {
                 name: player.name,
                 color: player.color,
+                codec: player.codec,
                 ready: true,
                 host: true,
                 outbound: player.outbound,
@@ -289,7 +296,7 @@ impl LobbyManager {
             human_only,
             bot_difficulty,
             max_players,
-            game: GameKind::Cell,
+            game,
             in_progress: false,
             members,
         };
@@ -369,6 +376,7 @@ impl LobbyManager {
             Member {
                 name: player.name,
                 color: player.color,
+                codec: player.codec,
                 ready: false,
                 host: false,
                 outbound: player.outbound,
@@ -473,6 +481,7 @@ impl LobbyManager {
                     player_id,
                     name: member.name.clone(),
                     color: member.color,
+                    codec: member.codec,
                     outbound: member.outbound.clone(),
                 })
                 .collect::<Vec<_>>();
@@ -500,6 +509,7 @@ impl LobbyManager {
                     member.player_id,
                     member.name.clone(),
                     member.color,
+                    member.codec,
                     member.outbound.clone(),
                 )
                 .await
@@ -573,15 +583,20 @@ impl LobbyManager {
     }
 
     /// Sends the current public lobby list directly to one connection.
-    pub fn send_list(&self, outbound: &mpsc::Sender<Outbound>) {
+    pub fn send_list(&self, outbound: &mpsc::Sender<Outbound>, codec: CodecId) {
         let message = ServerMessage::LobbyList {
             lobbies: self.list(),
         };
-        send_message(outbound, &self.metrics, &message);
+        send_message(outbound, &self.metrics, codec, &message);
     }
 
     /// Sends one member's current lobby state directly to its connection.
-    pub fn send_state(&self, membership: &LobbyMembership, outbound: &mpsc::Sender<Outbound>) {
+    pub fn send_state(
+        &self,
+        membership: &LobbyMembership,
+        outbound: &mpsc::Sender<Outbound>,
+        codec: CodecId,
+    ) {
         let inner = self.lock();
         let Some(lobby) = inner.lobbies.get(&membership.lobby_id) else {
             return;
@@ -589,7 +604,7 @@ impl LobbyManager {
         let message = ServerMessage::LobbyState {
             lobby: lobby.state(membership.player_id),
         };
-        send_message(outbound, &self.metrics, &message);
+        send_message(outbound, &self.metrics, codec, &message);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -604,33 +619,28 @@ fn broadcast_lobby_state(lobby: &Lobby, metrics: &Metrics) {
         let message = ServerMessage::LobbyState {
             lobby: lobby.state(player_id),
         };
-        let Ok(bytes) = JsonCodec.encode(&message) else {
+        let Ok(outbound) = encode_outbound(member.codec, &message) else {
             continue;
         };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        let len = text.len();
-        if member
-            .outbound
-            .try_send(Outbound::Text(Arc::from(text)))
-            .is_ok()
-        {
+        let len = outbound.len();
+        if member.outbound.try_send(outbound).is_ok() {
             metrics.record_outbound(len);
             metrics.record_queue_enqueued();
         }
     }
 }
 
-fn send_message(outbound: &mpsc::Sender<Outbound>, metrics: &Metrics, message: &ServerMessage) {
-    let Ok(bytes) = JsonCodec.encode(message) else {
+fn send_message(
+    outbound_send: &mpsc::Sender<Outbound>,
+    metrics: &Metrics,
+    codec: CodecId,
+    message: &ServerMessage,
+) {
+    let Ok(outbound) = encode_outbound(codec, message) else {
         return;
     };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return;
-    };
-    let len = text.len();
-    if outbound.try_send(Outbound::Text(Arc::from(text))).is_ok() {
+    let len = outbound.len();
+    if outbound_send.try_send(outbound).is_ok() {
         metrics.record_outbound(len);
         metrics.record_queue_enqueued();
     }

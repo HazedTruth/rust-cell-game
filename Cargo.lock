@@ -1312,6 +1312,7 @@ name = "bot"
 version = "0.1.0"
 dependencies = [
  "cell",
+ "gunlvlup",
  "protocol",
 ]
 
@@ -1459,6 +1460,7 @@ dependencies = [
  "cell",
  "console_error_panic_hook",
  "ewebsock",
+ "gunlvlup",
  "js-sys",
  "protocol",
  "server",
@@ -2281,6 +2283,13 @@ checksum = "b62d5865c036cb1393e23c50693df631d3f5d7bcca4c04fe4cc0fd592e74a782"
 dependencies = [
  "euclid",
  "svg_fmt",
+]
+
+[[package]]
+name = "gunlvlup"
+version = "0.1.0"
+dependencies = [
+ "protocol",
 ]
 
 [[package]]
@@ -3797,6 +3806,7 @@ dependencies = [
  "cell",
  "crossbeam-channel",
  "futures-util",
+ "gunlvlup",
  "protocol",
  "rand 0.8.8",
  "serde",

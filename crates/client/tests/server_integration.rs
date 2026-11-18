@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 use cellgame_client::netcode::{NetWorld, Predictor};
 use ewebsock::{Options, WsEvent, WsMessage};
 use protocol::{
-    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, JoinRequest, JsonCodec, PROTOCOL_VERSION,
-    ServerMessage, Vec2,
+    BinaryCodec, CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, GameKind, JoinRequest,
+    JsonCodec, PROTOCOL_VERSION, ServerMessage, Vec2,
 };
 use server::{ServerConfig, ServerHandle};
 
@@ -146,6 +146,84 @@ async fn client_connects_predicts_and_reconciles_against_server() {
     assert!((delta.x * delta.x + delta.y * delta.y).sqrt() > 0.1);
     assert!(net.tick().0 > 0);
 
+    drop(sender);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn gun_client_joins_binary_room_and_receives_world() {
+    let mut config = ServerConfig::for_tests();
+    config.bind_addr = "127.0.0.1:0".parse().expect("address parses");
+    let server = ServerHandle::start(config).await.expect("server starts");
+    let (mut sender, receiver) =
+        ewebsock::connect(server.ws_url(), Options::default()).expect("socket starts");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut opened = false;
+    let mut joined = false;
+    let mut local_slot = None;
+
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        while let Some(event) = receiver.try_recv() {
+            match event {
+                WsEvent::Opened if !opened => {
+                    opened = true;
+                    let bytes = BinaryCodec
+                        .encode(&ClientMessage::Hello {
+                            protocol_version: PROTOCOL_VERSION,
+                            content_version: CONTENT_VERSION,
+                            codec: CodecId::Postcard,
+                            name: "gun-integration".to_owned(),
+                            color: protocol::Color::new(30, 20, 10),
+                        })
+                        .expect("hello encodes");
+                    sender.send(WsMessage::Binary(bytes));
+                    let bytes = BinaryCodec
+                        .encode(&ClientMessage::Join(JoinRequest::QuickJoinGame {
+                            game: GameKind::GunLvlUp,
+                        }))
+                        .expect("join encodes");
+                    sender.send(WsMessage::Binary(bytes));
+                }
+                WsEvent::Message(WsMessage::Binary(bytes)) => {
+                    let message = BinaryCodec.decode(&bytes).expect("server message decodes");
+                    match message {
+                        ServerMessage::Welcome {
+                            slot_id,
+                            game,
+                            codec,
+                            tick_rate,
+                            ..
+                        } => {
+                            assert_eq!(game, GameKind::GunLvlUp);
+                            assert_eq!(codec, CodecId::Postcard);
+                            assert!(tick_rate > 0);
+                            local_slot = Some(slot_id);
+                        }
+                        ServerMessage::GunWorldInit { config, tanks, .. } => {
+                            assert!(config.bounds_max.x > config.bounds_min.x);
+                            let slot = local_slot.expect("welcome arrives first");
+                            assert!(tanks.iter().any(|tank| tank.slot_id == slot));
+                            joined = true;
+                        }
+                        ServerMessage::Error { code, message } => {
+                            panic!("server error {code:?}: {message}");
+                        }
+                        _ => {}
+                    }
+                }
+                WsEvent::Error(error) => panic!("connection error: {error}"),
+                WsEvent::Closed => panic!("server closed the connection"),
+                _ => {}
+            }
+        }
+        if joined {
+            break;
+        }
+    }
+
+    assert!(joined, "received GunLvlUp world state");
     drop(sender);
     server.shutdown().await;
 }

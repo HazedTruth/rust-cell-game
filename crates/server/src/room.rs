@@ -8,7 +8,7 @@ use bot::{BotBrain, Latency, perceive};
 use cell::{SlotState, World};
 use crossbeam_channel::Sender;
 use protocol::{
-    BotDifficulty, CodecId, Color, ErrorCode, GameKind, JsonCodec, PlayerId, RoomId, ServerCodec,
+    BotDifficulty, CodecId, Color, ErrorCode, FrameKind, GameKind, GunRequest, PlayerId, RoomId,
     ServerMessage, SlotId, SlotInputs, Tick, Vec2,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -20,11 +20,28 @@ use crate::pool::WorkerJob;
 
 const MAX_PENDING_FOOD_DELTAS: usize = 4_096;
 
+/// Room behavior needed by worker scheduling.
+pub trait RoomLike: Send {
+    /// Room identity.
+    fn id(&self) -> RoomId;
+
+    /// Processes every currently queued command.
+    fn drain_commands(&mut self);
+
+    /// Advances the simulation and sends snapshots when due.
+    fn tick(&mut self);
+
+    /// True after the room has closed.
+    fn is_closed(&self) -> bool;
+}
+
 /// Encoded message or close instruction from a room to one connection.
 #[derive(Debug, Clone)]
 pub enum Outbound {
-    /// A pre-encoded JSON text frame.
+    /// A pre-encoded text frame.
     Text(Arc<str>),
+    /// A pre-encoded binary frame.
+    Binary(Arc<[u8]>),
     /// Close the WebSocket connection.
     Close {
         /// WebSocket close code.
@@ -32,6 +49,32 @@ pub enum Outbound {
         /// Human-readable close reason.
         reason: String,
     },
+}
+
+impl Outbound {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Binary(bytes) => bytes.len(),
+            Self::Close { reason, .. } => reason.len(),
+        }
+    }
+}
+
+/// Encodes one server message as an outbound frame for a codec.
+pub(crate) fn encode_outbound(
+    codec: CodecId,
+    message: &ServerMessage,
+) -> Result<Outbound, protocol::CodecError> {
+    let (bytes, frame) = protocol::encode_server(codec, message)?;
+    match frame {
+        FrameKind::Text => {
+            let text = String::from_utf8(bytes)
+                .map_err(|error| protocol::CodecError::encode(error.to_string()))?;
+            Ok(Outbound::Text(Arc::from(text)))
+        }
+        FrameKind::Binary => Ok(Outbound::Binary(Arc::from(bytes.into_boxed_slice()))),
+    }
 }
 
 /// Successful join details.
@@ -66,6 +109,8 @@ pub enum RoomCommand {
         name: String,
         /// Display color.
         color: Color,
+        /// Codec negotiated by the client.
+        codec: CodecId,
         /// Optional reconnect token.
         reconnect_token: Option<String>,
         /// Encoded outbound queue.
@@ -93,6 +138,13 @@ pub enum RoomCommand {
         player_id: PlayerId,
         /// Client send time.
         client_time_ms: u64,
+    },
+    /// GunLvlUp request.
+    Gun {
+        /// Sender.
+        player_id: PlayerId,
+        /// GunLvlUp request payload.
+        request: GunRequest,
     },
     /// Connection closed or left; may start grace.
     DisconnectPlayer {
@@ -128,6 +180,7 @@ struct SlotController {
 struct Client {
     slot_id: SlotId,
     outbound: mpsc::Sender<Outbound>,
+    codec: CodecId,
     last_input_seq: u32,
     dead: bool,
     needs_keyframe: bool,
@@ -299,6 +352,7 @@ impl Room {
                 player_id,
                 name,
                 color,
+                codec,
                 reconnect_token,
                 outbound,
                 reply,
@@ -312,9 +366,9 @@ impl Room {
                     return;
                 }
                 let result = if let Some(token) = reconnect_token {
-                    self.reconnect_player(player_id, token, name, color, outbound)
+                    self.reconnect_player(player_id, token, name, color, codec, outbound)
                 } else {
-                    self.join_player(player_id, name, color, outbound)
+                    self.join_player(player_id, name, color, codec, outbound)
                 };
                 let _ = reply.send(result);
             }
@@ -402,6 +456,7 @@ impl Room {
                     false,
                 );
             }
+            RoomCommand::Gun { .. } => {}
             RoomCommand::DisconnectPlayer { player_id } => {
                 self.disconnect_player(player_id);
             }
@@ -413,6 +468,7 @@ impl Room {
         player_id: PlayerId,
         name: String,
         color: Color,
+        codec: CodecId,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<JoinInfo, JoinError> {
         let now = Instant::now();
@@ -447,7 +503,7 @@ impl Room {
             slot_id
         };
 
-        self.attach_client(player_id, slot_id, outbound);
+        self.attach_client(player_id, slot_id, codec, outbound);
         self.after_player_attached(player_id, slot_id);
         Ok(self.join_info(slot_id))
     }
@@ -458,6 +514,7 @@ impl Room {
         token: String,
         name: String,
         color: Color,
+        codec: CodecId,
         outbound: mpsc::Sender<Outbound>,
     ) -> Result<JoinInfo, JoinError> {
         let Some(&slot_id) = self.tokens.get(&token) else {
@@ -496,7 +553,7 @@ impl Room {
         slot.token_expires_at = None;
         self.world.set_slot_identity(slot_id, name, color);
 
-        self.attach_client(player_id, slot_id, outbound);
+        self.attach_client(player_id, slot_id, codec, outbound);
         self.after_player_attached(player_id, slot_id);
         self.metrics.record_reconnect();
         tracing::debug!(room_id = %self.id, %player_id, %slot_id, "human reconnected");
@@ -829,6 +886,7 @@ impl Room {
         &mut self,
         player_id: PlayerId,
         slot_id: SlotId,
+        codec: CodecId,
         outbound: mpsc::Sender<Outbound>,
     ) {
         self.clients.insert(
@@ -836,6 +894,7 @@ impl Room {
             Client {
                 slot_id,
                 outbound,
+                codec,
                 last_input_seq: 0,
                 dead: false,
                 needs_keyframe: false,
@@ -867,7 +926,10 @@ impl Room {
             game: self.options.game,
             protocol_version: protocol::PROTOCOL_VERSION,
             content_version: protocol::CONTENT_VERSION,
-            codec: CodecId::Json,
+            codec: self
+                .clients
+                .get(&player_id)
+                .map_or(CodecId::Json, |client| client.codec),
             tick_rate: world_config.world.tick_rate,
             world: world_config.world.clone(),
         };
@@ -944,7 +1006,7 @@ impl Room {
         let mut encoded = Vec::with_capacity(self.clients.len());
         for (&player_id, client) in &self.clients {
             if force_keyframe || client.needs_keyframe {
-                encoded.push((player_id, self.encode_world_init(&snapshot)));
+                encoded.push((player_id, self.encode_world_init(client.codec, &snapshot)));
             } else {
                 let message = ServerMessage::Snapshot {
                     tick: snapshot.tick,
@@ -954,7 +1016,7 @@ impl Room {
                     food_removed: client.pending_food_removed.clone(),
                     events: client.pending_events.clone(),
                 };
-                encoded.push((player_id, encode(&message)));
+                encoded.push((player_id, encode_outbound(client.codec, &message)));
             }
         }
 
@@ -977,7 +1039,11 @@ impl Room {
             .map(|(&player_id, _)| player_id)
             .collect();
         for player_id in ids {
-            let result = self.encode_world_init(&snapshot);
+            let codec = self
+                .clients
+                .get(&player_id)
+                .map_or(CodecId::Json, |client| client.codec);
+            let result = self.encode_world_init(codec, &snapshot);
             self.queue_encoded(player_id, result, true);
             if let Some(client) = self.clients.get_mut(&player_id) {
                 client.pending_food_added.clear();
@@ -989,56 +1055,75 @@ impl Room {
 
     fn send_world_init(&mut self, player_id: PlayerId) {
         let snapshot = self.world.snapshot();
-        let result = encode(&ServerMessage::WorldInit {
-            tick: snapshot.tick,
-            cells: snapshot.cells,
-            food: snapshot.food,
-        });
+        let codec = self
+            .clients
+            .get(&player_id)
+            .map_or(CodecId::Json, |client| client.codec);
+        let result = encode_outbound(
+            codec,
+            &ServerMessage::WorldInit {
+                tick: snapshot.tick,
+                cells: snapshot.cells,
+                food: snapshot.food,
+            },
+        );
         self.queue_encoded(player_id, result, false);
     }
 
     fn encode_world_init(
         &self,
+        codec: CodecId,
         snapshot: &cell::WorldSnapshot,
-    ) -> Result<String, protocol::CodecError> {
-        encode(&ServerMessage::WorldInit {
-            tick: snapshot.tick,
-            cells: snapshot.cells.clone(),
-            food: snapshot.food.clone(),
-        })
+    ) -> Result<Outbound, protocol::CodecError> {
+        encode_outbound(
+            codec,
+            &ServerMessage::WorldInit {
+                tick: snapshot.tick,
+                cells: snapshot.cells.clone(),
+                food: snapshot.food.clone(),
+            },
+        )
     }
 
     fn send_to(&mut self, player_id: PlayerId, message: &ServerMessage, snapshot: bool) {
-        let result = encode(message);
+        let codec = self
+            .clients
+            .get(&player_id)
+            .map_or(CodecId::Json, |client| client.codec);
+        let result = encode_outbound(codec, message);
         self.queue_encoded(player_id, result, snapshot);
     }
 
     fn broadcast(&mut self, message: &ServerMessage, snapshot: bool) {
-        let encoded = encode(message);
         let ids: Vec<PlayerId> = self.clients.keys().copied().collect();
         for player_id in ids {
-            self.queue_encoded(player_id, encoded.clone(), snapshot);
+            let codec = self
+                .clients
+                .get(&player_id)
+                .map_or(CodecId::Json, |client| client.codec);
+            let result = encode_outbound(codec, message);
+            self.queue_encoded(player_id, result, snapshot);
         }
     }
 
     fn queue_encoded(
         &mut self,
         player_id: PlayerId,
-        result: Result<String, protocol::CodecError>,
+        result: Result<Outbound, protocol::CodecError>,
         snapshot: bool,
     ) {
         let Some(client) = self.clients.get_mut(&player_id) else {
             return;
         };
-        let text: Arc<str> = match result {
-            Ok(text) => Arc::from(text),
+        let outbound = match result {
+            Ok(outbound) => outbound,
             Err(error) => {
                 tracing::error!(room_id = %self.id, player_id = %player_id, %error, "encode failed");
                 return;
             }
         };
-        let bytes = text.len();
-        match client.outbound.try_send(Outbound::Text(text)) {
+        let bytes = outbound.len();
+        match client.outbound.try_send(outbound) {
             Ok(()) => {
                 self.metrics.record_outbound(bytes);
                 self.metrics.record_queue_enqueued();
@@ -1096,9 +1181,22 @@ impl Room {
     }
 }
 
-fn encode(message: &ServerMessage) -> Result<String, protocol::CodecError> {
-    let bytes = JsonCodec.encode(message)?;
-    String::from_utf8(bytes).map_err(|error| protocol::CodecError::encode(error.to_string()))
+impl RoomLike for Room {
+    fn id(&self) -> RoomId {
+        self.id
+    }
+
+    fn drain_commands(&mut self) {
+        Room::drain_commands(self);
+    }
+
+    fn tick(&mut self) {
+        Room::tick(self);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed
+    }
 }
 
 /// Extracts the owning room from a reconnect token.
@@ -1170,6 +1268,7 @@ mod tests {
             player_id: PlayerId(player_id),
             name: name.to_owned(),
             color: Color::new(1, 2, 3),
+            codec: CodecId::Json,
             reconnect_token,
             outbound: outbound_tx,
             reply: reply_tx,

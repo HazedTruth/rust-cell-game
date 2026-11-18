@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    BotDifficulty, ClientCodec, ClientMessage, CodecId, Color, ErrorCode, FoodId, FoodState,
-    JoinRequest, JsonCodec, LobbyRequest, LobbyStateData, LobbySummary, PlayerId, RoomId,
-    ServerMessage, SlotId, Vec2, Visibility,
+    BinaryCodec, BotDifficulty, ClientCodec, ClientMessage, CodecId, Color, ErrorCode, FoodId,
+    FoodState, GameKind, GunRequest, GunStat, JoinRequest, JsonCodec, LobbyRequest, LobbyStateData,
+    LobbySummary, PlayerId, RoomId, ServerMessage, SlotId, Vec2, Visibility,
 };
 use server::{ServerConfig, ServerHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,6 +80,41 @@ async fn hello(ws: &mut Ws, name: &str, protocol_version: u16) {
         },
     )
     .await;
+}
+
+async fn send_with_codec(ws: &mut Ws, message: &ClientMessage, codec: CodecId) {
+    match codec {
+        CodecId::Json => send(ws, message).await,
+        CodecId::Postcard => {
+            let bytes = BinaryCodec.encode(message).expect("client message encodes");
+            ws.send(Message::Binary(bytes.into()))
+                .await
+                .expect("client message sends");
+        }
+    }
+}
+
+async fn receive_with_codec(ws: &mut Ws, codec: CodecId) -> ServerMessage {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("server message arrives")
+            .expect("socket remains open")
+            .expect("frame is valid");
+        match (codec, frame) {
+            (CodecId::Json, Message::Text(text)) => {
+                return JsonCodec
+                    .decode(text.as_bytes())
+                    .expect("server message decodes");
+            }
+            (CodecId::Postcard, Message::Binary(bytes)) => {
+                return BinaryCodec.decode(&bytes).expect("server message decodes");
+            }
+            (_, Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
+            (_, Message::Close(frame)) => panic!("server closed connection: {frame:?}"),
+            (_, other) => panic!("unexpected frame for codec {codec:?}: {other:?}"),
+        }
+    }
 }
 
 async fn join(server: &ServerHandle, name: &str) -> Client {
@@ -213,6 +248,7 @@ async fn open_lobby_client(server: &ServerHandle, name: &str) -> Ws {
 async fn create_lobby(
     server: &ServerHandle,
     name: &str,
+    game: GameKind,
     visibility: Visibility,
     human_only: bool,
     max_players: u16,
@@ -221,6 +257,7 @@ async fn create_lobby(
     send(
         &mut ws,
         &ClientMessage::Lobby(LobbyRequest::Create {
+            game,
             name: format!("{name} lobby"),
             visibility,
             human_only,
@@ -382,6 +419,197 @@ async fn rejects_version_and_codec_mismatches() {
             ..
         }
     ));
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn postcard_handshake_quick_joins_and_acks_input() {
+    let server = start_server(test_config()).await;
+    let mut ws = connect(&server).await;
+    send_with_codec(
+        &mut ws,
+        &ClientMessage::Hello {
+            protocol_version: protocol::PROTOCOL_VERSION,
+            content_version: protocol::CONTENT_VERSION,
+            codec: CodecId::Postcard,
+            name: "binary-client".to_owned(),
+            color: Color::new(1, 2, 3),
+        },
+        CodecId::Postcard,
+    )
+    .await;
+    send_with_codec(
+        &mut ws,
+        &ClientMessage::Join(JoinRequest::QuickJoin),
+        CodecId::Postcard,
+    )
+    .await;
+
+    let mut own_slot = None;
+    loop {
+        match receive_with_codec(&mut ws, CodecId::Postcard).await {
+            ServerMessage::Welcome {
+                slot_id,
+                game,
+                codec,
+                ..
+            } => {
+                assert_eq!(game, GameKind::Cell);
+                assert_eq!(codec, CodecId::Postcard);
+                own_slot = Some(slot_id);
+            }
+            ServerMessage::WorldInit { cells, .. } => {
+                assert!(cells.iter().any(|cell| Some(cell.slot_id) == own_slot));
+                break;
+            }
+            ServerMessage::Error { code, message } => {
+                panic!("join failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+
+    send_with_codec(
+        &mut ws,
+        &ClientMessage::Input {
+            seq: 4,
+            move_dir: Vec2::new(1.0, 0.0),
+        },
+        CodecId::Postcard,
+    )
+    .await;
+    loop {
+        match receive_with_codec(&mut ws, CodecId::Postcard).await {
+            ServerMessage::Snapshot {
+                acked_input_seq, ..
+            } if acked_input_seq >= 4 => break,
+            ServerMessage::Error { code, message } => {
+                panic!("input failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn gun_quick_join_initializes_world_and_handles_requests() {
+    let server = start_server(test_config()).await;
+    let mut ws = connect(&server).await;
+    hello(&mut ws, "gunner", protocol::PROTOCOL_VERSION).await;
+    send(
+        &mut ws,
+        &ClientMessage::Join(JoinRequest::QuickJoinGame {
+            game: GameKind::GunLvlUp,
+        }),
+    )
+    .await;
+
+    let mut own_slot = None;
+    loop {
+        match receive(&mut ws).await {
+            ServerMessage::Welcome { slot_id, game, .. } => {
+                assert_eq!(game, GameKind::GunLvlUp);
+                own_slot = Some(slot_id);
+            }
+            ServerMessage::WorldInit { .. } => panic!("gun room sent a cell world init"),
+            ServerMessage::GunWorldInit {
+                tanks, polygons, ..
+            } => {
+                assert!(!polygons.is_empty());
+                assert!(tanks.iter().any(|tank| Some(tank.slot_id) == own_slot));
+                break;
+            }
+            ServerMessage::Error { code, message } => {
+                panic!("join failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+
+    send(
+        &mut ws,
+        &ClientMessage::Gun(GunRequest::Input {
+            seq: 9,
+            move_dir: Vec2::new(0.0, 1.0),
+            aim: 0.5,
+            firing: true,
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        &ClientMessage::Gun(GunRequest::UpgradeStat {
+            stat: GunStat::HealthRegen,
+        }),
+    )
+    .await;
+    send(
+        &mut ws,
+        &ClientMessage::Ping {
+            client_time_ms: 123,
+        },
+    )
+    .await;
+
+    let mut acked = false;
+    let mut pong = false;
+    for _ in 0..60 {
+        match receive(&mut ws).await {
+            ServerMessage::GunSnapshot {
+                acked_input_seq, ..
+            } if acked_input_seq >= 9 => acked = true,
+            ServerMessage::Pong {
+                client_time_ms: 123,
+                ..
+            } => pong = true,
+            ServerMessage::Error { code, message } => {
+                panic!("gun request failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+        if acked && pong {
+            break;
+        }
+    }
+    assert!(acked, "gun input should be acknowledged");
+    assert!(pong, "ping should be answered");
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn gun_lobby_starts_a_gun_room() {
+    let server = start_server(test_config()).await;
+    let (mut host, lobby) = create_lobby(
+        &server,
+        "host",
+        GameKind::GunLvlUp,
+        Visibility::Public,
+        false,
+        4,
+    )
+    .await;
+    assert_eq!(lobby.game, GameKind::GunLvlUp);
+
+    send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
+    let mut welcome_game = None;
+    loop {
+        match receive(&mut host).await {
+            ServerMessage::Welcome { game, .. } => welcome_game = Some(game),
+            ServerMessage::GunWorldInit { tanks, .. } => {
+                assert!(!tanks.is_empty());
+                break;
+            }
+            ServerMessage::Error { code, message } => {
+                panic!("lobby start failed with {code:?}: {message}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(welcome_game, Some(GameKind::GunLvlUp));
 
     server.shutdown().await;
 }
@@ -661,10 +889,24 @@ async fn invalid_reconnect_token_is_rejected() {
 #[tokio::test]
 async fn public_lobbies_are_listed_and_private_lobbies_use_codes() {
     let server = start_server(test_config()).await;
-    let (_public_host, public) =
-        create_lobby(&server, "public", Visibility::Public, false, 4).await;
-    let (_private_host, private) =
-        create_lobby(&server, "private", Visibility::Private, false, 4).await;
+    let (_public_host, public) = create_lobby(
+        &server,
+        "public",
+        GameKind::Cell,
+        Visibility::Public,
+        false,
+        4,
+    )
+    .await;
+    let (_private_host, private) = create_lobby(
+        &server,
+        "private",
+        GameKind::Cell,
+        Visibility::Private,
+        false,
+        4,
+    )
+    .await;
 
     assert_eq!(public.visibility, Visibility::Public);
     assert_eq!(public.members.len(), 1);
@@ -708,7 +950,15 @@ async fn public_lobbies_are_listed_and_private_lobbies_use_codes() {
 #[tokio::test]
 async fn lobby_start_moves_all_members_into_the_same_room() {
     let server = start_server(test_config()).await;
-    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 4).await;
+    let (mut host, lobby) = create_lobby(
+        &server,
+        "host",
+        GameKind::Cell,
+        Visibility::Public,
+        false,
+        4,
+    )
+    .await;
     let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
 
     send(
@@ -740,7 +990,15 @@ async fn lobby_start_moves_all_members_into_the_same_room() {
 #[tokio::test]
 async fn lobby_capacity_and_readiness_are_enforced() {
     let server = start_server(test_config()).await;
-    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 2).await;
+    let (mut host, lobby) = create_lobby(
+        &server,
+        "host",
+        GameKind::Cell,
+        Visibility::Public,
+        false,
+        2,
+    )
+    .await;
     let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
 
     let mut overflow = open_lobby_client(&server, "overflow").await;
@@ -785,7 +1043,8 @@ async fn human_only_lobby_never_spawns_or_keeps_bots() {
     config.disconnect_grace = Duration::from_millis(50);
     let server = start_server(config).await;
 
-    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, true, 4).await;
+    let (mut host, lobby) =
+        create_lobby(&server, "host", GameKind::Cell, Visibility::Public, true, 4).await;
     let (mut guest, joined) = join_lobby_by_code(&server, "guest", &lobby.code).await;
     assert!(joined.human_only);
 
@@ -835,7 +1094,15 @@ async fn human_only_lobby_never_spawns_or_keeps_bots() {
 #[tokio::test]
 async fn quick_join_does_not_enter_lobby_rooms() {
     let server = start_server(test_config()).await;
-    let (mut host, _) = create_lobby(&server, "host", Visibility::Private, false, 2).await;
+    let (mut host, _) = create_lobby(
+        &server,
+        "host",
+        GameKind::Cell,
+        Visibility::Private,
+        false,
+        2,
+    )
+    .await;
     send(&mut host, &ClientMessage::Lobby(LobbyRequest::Start)).await;
     let (_, lobby_room, _) = wait_for_welcome(&mut host).await;
 
@@ -847,7 +1114,15 @@ async fn quick_join_does_not_enter_lobby_rooms() {
 #[tokio::test]
 async fn host_leaving_promotes_a_guest() {
     let server = start_server(test_config()).await;
-    let (mut host, lobby) = create_lobby(&server, "host", Visibility::Public, false, 3).await;
+    let (mut host, lobby) = create_lobby(
+        &server,
+        "host",
+        GameKind::Cell,
+        Visibility::Public,
+        false,
+        3,
+    )
+    .await;
     let (mut guest, _) = join_lobby_by_id(&server, "guest", lobby.id).await;
 
     send(&mut host, &ClientMessage::Lobby(LobbyRequest::Leave)).await;

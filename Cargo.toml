@@ -4,6 +4,7 @@ members = [
     "crates/bot",
     "crates/cell",
     "crates/client",
+    "crates/gunlvlup",
     "crates/protocol",
     "crates/server",
     "crates/swarm",

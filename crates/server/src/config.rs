@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use cell::SimConfig;
-use protocol::BotDifficulty;
+use protocol::{BotDifficulty, GameKind};
 
 /// Runtime configuration for the WebSocket server.
 #[derive(Debug, Clone)]
@@ -17,8 +17,10 @@ pub struct ServerConfig {
     pub max_rooms: usize,
     /// Maximum number of simultaneous WebSocket connections.
     pub max_connections: usize,
-    /// Simulation tuning shared by all rooms.
+    /// Cell simulation tuning shared by all cell rooms.
     pub sim: SimConfig,
+    /// GunLvlUp simulation tuning shared by all gun rooms.
+    pub gun: gunlvlup::SimConfig,
     /// Empty rooms are closed after this long.
     pub idle_timeout: Duration,
     /// Full keyframes are sent at least this often.
@@ -78,6 +80,7 @@ impl Default for ServerConfig {
             max_rooms: 32,
             max_connections: 1_024,
             sim: SimConfig::default(),
+            gun: gunlvlup::SimConfig::default(),
             idle_timeout: Duration::from_secs(60),
             keyframe_interval: Duration::from_secs(30),
             handshake_timeout: Duration::from_secs(10),
@@ -108,6 +111,7 @@ impl ServerConfig {
     /// Validates server and simulation tuning.
     pub fn validate(&self) -> Result<(), String> {
         self.sim.validate().map_err(|error| error.to_string())?;
+        self.gun.validate().map_err(|error| error.to_string())?;
         if self.workers == 0 {
             return Err("workers must be positive".to_owned());
         }
@@ -162,7 +166,27 @@ impl ServerConfig {
         )
     }
 
-    /// Creates a test-friendly configuration using a small world and no food.
+    /// Converts the configured GunLvlUp bot latency into simulation ticks.
+    #[must_use]
+    pub fn gun_bot_latency(&self) -> bot::Latency {
+        bot::Latency::from_millis(
+            self.bot_perception_latency_ms,
+            self.bot_input_latency_ms,
+            self.bot_jitter_ms,
+            self.gun.world.tick_rate,
+        )
+    }
+
+    /// Maximum players supported for a game type.
+    #[must_use]
+    pub const fn max_players_for(&self, game: GameKind) -> u16 {
+        match game {
+            GameKind::Cell => self.sim.world.max_players,
+            GameKind::GunLvlUp => self.gun.world.max_players,
+        }
+    }
+
+    /// Creates a test-friendly configuration using small worlds and no food.
     #[must_use]
     pub fn for_tests() -> Self {
         let world = cell::WorldConfig {
@@ -172,6 +196,14 @@ impl ServerConfig {
             max_players: 8,
             ..cell::WorldConfig::default()
         };
+        let gun_world = gunlvlup::GunWorldConfig {
+            bounds_min: protocol::Vec2::new(-600.0, -600.0),
+            bounds_max: protocol::Vec2::new(600.0, 600.0),
+            polygon_target: 24,
+            max_players: 8,
+            aoi_radius: 800.0,
+            ..gunlvlup::GunWorldConfig::default()
+        };
         Self {
             workers: 1,
             max_rooms: 8,
@@ -180,6 +212,7 @@ impl ServerConfig {
                 world,
                 ..SimConfig::default()
             },
+            gun: gunlvlup::SimConfig { world: gun_world },
             idle_timeout: Duration::from_secs(5),
             handshake_timeout: Duration::from_secs(2),
             heartbeat_timeout: Duration::from_secs(5),

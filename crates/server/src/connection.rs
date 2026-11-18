@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ClientMessage, CodecId, ErrorCode, JoinRequest, JsonCodec, LobbyRequest, PlayerId, ServerCodec,
-    ServerMessage, Vec2,
+    ClientMessage, CodecId, ErrorCode, FrameKind, GameKind, JoinRequest, LobbyRequest, PlayerId,
+    ServerMessage, Vec2, decode_client,
 };
 use tokio::sync::mpsc;
 
@@ -15,7 +15,7 @@ use crate::config::ServerConfig;
 use crate::lobby::{LobbyEvent, LobbyFailure, LobbyManager, LobbyMembership, LobbyPlayer};
 use crate::manager::{JoinFailure, RoomManager, RoomSession};
 use crate::metrics::Metrics;
-use crate::room::{Outbound, RoomCommand};
+use crate::room::{Outbound, RoomCommand, encode_outbound};
 
 struct RateWindow {
     started: Instant,
@@ -113,6 +113,7 @@ fn message_kind(message: &ClientMessage) -> MessageKind {
 struct Session {
     room: RoomSession,
     player_id: PlayerId,
+    codec: CodecId,
 }
 
 struct OutboundQueue {
@@ -143,7 +144,7 @@ impl Drop for OutboundQueue {
 }
 
 enum InitialSession {
-    Room(RoomSession, PlayerId),
+    Room(RoomSession, PlayerId, CodecId),
     Lobby {
         player: LobbyPlayer,
         membership: LobbyMembership,
@@ -183,6 +184,15 @@ pub async fn handle_socket(
                 Outbound::Text(text) => {
                     if sink
                         .send(Message::Text(text.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        failed = true;
+                    }
+                }
+                Outbound::Binary(bytes) => {
+                    if sink
+                        .send(Message::Binary(bytes.to_vec().into()))
                         .await
                         .is_err()
                     {
@@ -231,8 +241,12 @@ pub async fn handle_socket(
     .await;
 
     match initial {
-        Some(InitialSession::Room(room, player_id)) => {
-            let session = Session { room, player_id };
+        Some(InitialSession::Room(room, player_id, codec)) => {
+            let session = Session {
+                room,
+                player_id,
+                codec,
+            };
             run_connection(
                 &mut stream,
                 &outbound_tx,
@@ -245,6 +259,7 @@ pub async fn handle_socket(
             finish_room(&session, &manager);
         }
         Some(InitialSession::Lobby { player, membership }) => {
+            let codec = player.codec;
             if let Some((room, player_id)) = run_lobby(
                 &mut stream,
                 &outbound_tx,
@@ -257,7 +272,11 @@ pub async fn handle_socket(
             )
             .await
             {
-                let session = Session { room, player_id };
+                let session = Session {
+                    room,
+                    player_id,
+                    codec,
+                };
                 run_connection(
                     &mut stream,
                     &outbound_tx,
@@ -271,6 +290,7 @@ pub async fn handle_socket(
             }
         }
         Some(InitialSession::Unjoined(player)) => {
+            let codec = player.codec;
             if let Some((room, player_id)) = run_lobby(
                 &mut stream,
                 &outbound_tx,
@@ -283,7 +303,11 @@ pub async fn handle_socket(
             )
             .await
             {
-                let session = Session { room, player_id };
+                let session = Session {
+                    room,
+                    player_id,
+                    codec,
+                };
                 run_connection(
                     &mut stream,
                     &outbound_tx,
@@ -332,35 +356,40 @@ async fn run_handshake(
 ) -> Option<InitialSession> {
     let mut limiter = RateWindow::new();
 
-    let (hello, timed_out) = match tokio::time::timeout(
-        config.handshake_timeout,
-        receive_client_message(stream),
-    )
-    .await
-    {
-        Ok(Ok(Some(message))) => (message, false),
-        Ok(Ok(None)) => (ClientMessage::Respawn, true),
-        Err(_) => (ClientMessage::Respawn, true),
-        Ok(Err(message)) => {
-            send_error(outbound, metrics, ErrorCode::InvalidMessage, &message).await;
-            return None;
-        }
-    };
-    if timed_out {
-        send_error(
-            outbound,
-            metrics,
-            ErrorCode::InvalidMessage,
-            "handshake timed out",
-        )
-        .await;
-        return None;
-    }
+    let (hello, codec) =
+        match tokio::time::timeout(config.handshake_timeout, receive_handshake_message(stream))
+            .await
+        {
+            Ok(Ok(Some(message))) => message,
+            Ok(Ok(None)) | Err(_) => {
+                send_error(
+                    outbound,
+                    metrics,
+                    CodecId::Json,
+                    ErrorCode::InvalidMessage,
+                    "handshake timed out",
+                )
+                .await;
+                return None;
+            }
+            Ok(Err(message)) => {
+                send_error(
+                    outbound,
+                    metrics,
+                    CodecId::Json,
+                    ErrorCode::InvalidMessage,
+                    &message,
+                )
+                .await;
+                return None;
+            }
+        };
 
     if !limiter.allow(MessageKind::Other, config) {
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::RateLimited,
             "message rate exceeded",
         )
@@ -371,7 +400,7 @@ async fn run_handshake(
     let ClientMessage::Hello {
         protocol_version,
         content_version,
-        codec,
+        codec: requested_codec,
         name,
         color,
     } = hello
@@ -379,6 +408,7 @@ async fn run_handshake(
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::InvalidMessage,
             "first message must be Hello",
         )
@@ -386,10 +416,22 @@ async fn run_handshake(
         return None;
     };
 
+    if requested_codec != codec {
+        send_error(
+            outbound,
+            metrics,
+            codec,
+            ErrorCode::CodecUnsupported,
+            "Hello codec does not match the frame encoding",
+        )
+        .await;
+        return None;
+    }
     if protocol_version != protocol::PROTOCOL_VERSION {
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::VersionMismatch,
             &format!(
                 "protocol version {protocol_version} is not supported; expected {}",
@@ -403,6 +445,7 @@ async fn run_handshake(
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::VersionMismatch,
             &format!(
                 "content version {content_version} is not supported; expected {}",
@@ -412,20 +455,11 @@ async fn run_handshake(
         .await;
         return None;
     }
-    if codec != CodecId::Json {
-        send_error(
-            outbound,
-            metrics,
-            ErrorCode::CodecUnsupported,
-            "only the JSON codec is supported",
-        )
-        .await;
-        return None;
-    }
     let Some(name) = validate_name(name, config.max_name_chars) else {
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::NameInvalid,
             "name must be non-empty, printable, and within the length limit",
         )
@@ -435,7 +469,7 @@ async fn run_handshake(
 
     let message = match tokio::time::timeout(
         config.handshake_timeout,
-        receive_client_message(stream),
+        receive_client_message(stream, codec),
     )
     .await
     {
@@ -444,6 +478,7 @@ async fn run_handshake(
             send_error(
                 outbound,
                 metrics,
+                codec,
                 ErrorCode::InvalidMessage,
                 "join timed out",
             )
@@ -451,7 +486,14 @@ async fn run_handshake(
             return None;
         }
         Ok(Err(message)) => {
-            send_error(outbound, metrics, ErrorCode::InvalidMessage, &message).await;
+            send_error(
+                outbound,
+                metrics,
+                codec,
+                ErrorCode::InvalidMessage,
+                &message,
+            )
+            .await;
             return None;
         }
     };
@@ -460,6 +502,7 @@ async fn run_handshake(
         send_error(
             outbound,
             metrics,
+            codec,
             ErrorCode::RateLimited,
             "message rate exceeded",
         )
@@ -471,6 +514,7 @@ async fn run_handshake(
         player_id: manager.next_player_id(),
         name,
         color,
+        codec,
         outbound: outbound.clone(),
     };
     initial_session(message, outbound, manager, lobbies, metrics, player).await
@@ -484,45 +528,31 @@ async fn initial_session(
     metrics: &Metrics,
     player: LobbyPlayer,
 ) -> Option<InitialSession> {
+    let codec = player.codec;
     match message {
         ClientMessage::Join(JoinRequest::QuickJoin) => {
-            let player_id = player.player_id;
-            match manager
-                .quick_join(player_id, player.name, player.color, None, player.outbound)
-                .await
-            {
-                Ok(room) => Some(InitialSession::Room(room, player_id)),
-                Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), &failure_message(failure)).await;
-                    None
-                }
-            }
+            quick_join_room(manager, outbound, metrics, player, GameKind::Cell, None).await
+        }
+        ClientMessage::Join(JoinRequest::QuickJoinGame { game }) => {
+            quick_join_room(manager, outbound, metrics, player, game, None).await
         }
         ClientMessage::Join(JoinRequest::Reconnect { token }) => {
-            let player_id = player.player_id;
-            match manager
-                .quick_join(
-                    player_id,
-                    player.name,
-                    player.color,
-                    Some(token),
-                    player.outbound,
-                )
-                .await
-            {
-                Ok(room) => Some(InitialSession::Room(room, player_id)),
-                Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), &failure_message(failure)).await;
-                    None
-                }
-            }
+            quick_join_room(
+                manager,
+                outbound,
+                metrics,
+                player,
+                GameKind::Cell,
+                Some(token),
+            )
+            .await
         }
         ClientMessage::Join(JoinRequest::LobbyByCode { code })
         | ClientMessage::Lobby(LobbyRequest::JoinByCode { code }) => {
             match lobbies.join_by_code(player.clone(), &code) {
                 Ok(membership) => Some(InitialSession::Lobby { player, membership }),
                 Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), failure.message()).await;
+                    send_error(outbound, metrics, codec, failure.code(), failure.message()).await;
                     None
                 }
             }
@@ -531,12 +561,13 @@ async fn initial_session(
             match lobbies.join_by_id(player.clone(), lobby_id) {
                 Ok(membership) => Some(InitialSession::Lobby { player, membership }),
                 Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), failure.message()).await;
+                    send_error(outbound, metrics, codec, failure.code(), failure.message()).await;
                     None
                 }
             }
         }
         ClientMessage::Lobby(LobbyRequest::Create {
+            game,
             name,
             visibility,
             human_only,
@@ -544,6 +575,7 @@ async fn initial_session(
             bot_difficulty,
         }) => match lobbies.create(
             player.clone(),
+            game,
             name,
             visibility,
             human_only,
@@ -552,24 +584,62 @@ async fn initial_session(
         ) {
             Ok(membership) => Some(InitialSession::Lobby { player, membership }),
             Err(failure) => {
-                send_error(outbound, metrics, failure.code(), failure.message()).await;
+                send_error(outbound, metrics, codec, failure.code(), failure.message()).await;
                 None
             }
         },
         ClientMessage::Lobby(LobbyRequest::List) => {
-            lobbies.send_list(outbound);
+            lobbies.send_list(outbound, codec);
             Some(InitialSession::Unjoined(player))
         }
         ClientMessage::Leave => {
-            lobbies.send_list(outbound);
+            lobbies.send_list(outbound, codec);
             Some(InitialSession::Unjoined(player))
         }
         _ => {
             send_error(
                 outbound,
                 metrics,
+                codec,
                 ErrorCode::InvalidMessage,
                 "second message must be Join or a lobby request",
+            )
+            .await;
+            None
+        }
+    }
+}
+
+async fn quick_join_room(
+    manager: &RoomManager,
+    outbound: &mpsc::Sender<Outbound>,
+    metrics: &Metrics,
+    player: LobbyPlayer,
+    game: GameKind,
+    token: Option<String>,
+) -> Option<InitialSession> {
+    let player_id = player.player_id;
+    let codec = player.codec;
+    match manager
+        .quick_join(
+            player_id,
+            player.name,
+            player.color,
+            codec,
+            game,
+            token,
+            player.outbound,
+        )
+        .await
+    {
+        Ok(room) => Some(InitialSession::Room(room, player_id, codec)),
+        Err(failure) => {
+            send_error(
+                outbound,
+                metrics,
+                codec,
+                failure.code(),
+                &failure_message(failure),
             )
             .await;
             None
@@ -589,6 +659,7 @@ async fn run_lobby(
     mut membership: Option<LobbyMembership>,
 ) -> Option<(RoomSession, PlayerId)> {
     let mut limiter = RateWindow::new();
+    let codec = player.codec;
 
     loop {
         enum Incoming {
@@ -601,7 +672,7 @@ async fn run_lobby(
             tokio::select! {
                 result = tokio::time::timeout(
                     config.heartbeat_timeout,
-                    receive_client_message(stream),
+                    receive_client_message(stream, codec),
                 ) => match result {
                     Ok(value) => Incoming::Message(value),
                     Err(_) => Incoming::Timeout,
@@ -609,8 +680,11 @@ async fn run_lobby(
                 event = active.events.recv() => Incoming::Event(event),
             }
         } else {
-            match tokio::time::timeout(config.heartbeat_timeout, receive_client_message(stream))
-                .await
+            match tokio::time::timeout(
+                config.heartbeat_timeout,
+                receive_client_message(stream, codec),
+            )
+            .await
             {
                 Ok(value) => Incoming::Message(value),
                 Err(_) => Incoming::Timeout,
@@ -622,13 +696,14 @@ async fn run_lobby(
                 return Some((room, player_id));
             }
             Incoming::Event(Some(LobbyEvent::Closed { reason })) => {
-                send_error(outbound, metrics, ErrorCode::Internal, &reason).await;
+                send_error(outbound, metrics, codec, ErrorCode::Internal, &reason).await;
                 break;
             }
             Incoming::Event(None) => {
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::Internal,
                     "lobby closed unexpectedly",
                 )
@@ -641,6 +716,7 @@ async fn run_lobby(
                     send_error(
                         outbound,
                         metrics,
+                        codec,
                         ErrorCode::RateLimited,
                         "message rate exceeded",
                     )
@@ -667,7 +743,14 @@ async fn run_lobby(
             }
             Incoming::Message(Ok(None)) => break,
             Incoming::Message(Err(message)) => {
-                send_error(outbound, metrics, ErrorCode::InvalidMessage, &message).await;
+                send_error(
+                    outbound,
+                    metrics,
+                    codec,
+                    ErrorCode::InvalidMessage,
+                    &message,
+                )
+                .await;
                 break;
             }
         }
@@ -689,11 +772,13 @@ async fn handle_lobby_message(
     player: &LobbyPlayer,
     membership: &mut Option<LobbyMembership>,
 ) -> LobbyFlow {
+    let codec = player.codec;
     match message {
         ClientMessage::Lobby(LobbyRequest::List) => {
-            lobbies.send_list(outbound);
+            lobbies.send_list(outbound, codec);
         }
         ClientMessage::Lobby(LobbyRequest::Create {
+            game,
             name,
             visibility,
             human_only,
@@ -704,6 +789,7 @@ async fn handle_lobby_message(
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::InvalidMessage,
                     "leave the current lobby before creating another",
                 )
@@ -711,6 +797,7 @@ async fn handle_lobby_message(
             } else {
                 match lobbies.create(
                     player.clone(),
+                    game,
                     name,
                     visibility,
                     human_only,
@@ -719,7 +806,8 @@ async fn handle_lobby_message(
                 ) {
                     Ok(joined) => *membership = Some(joined),
                     Err(failure) => {
-                        send_error(outbound, metrics, failure.code(), failure.message()).await;
+                        send_error(outbound, metrics, codec, failure.code(), failure.message())
+                            .await;
                     }
                 }
             }
@@ -751,6 +839,7 @@ async fn handle_lobby_message(
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::NotInRoom,
                     "you are not in a lobby",
                 )
@@ -758,7 +847,7 @@ async fn handle_lobby_message(
                 return LobbyFlow::Continue;
             };
             if let Err(failure) = lobbies.set_ready(active.lobby_id, player.player_id, ready) {
-                send_error(outbound, metrics, failure.code(), failure.message()).await;
+                send_error(outbound, metrics, codec, failure.code(), failure.message()).await;
             }
         }
         ClientMessage::Lobby(LobbyRequest::Start) => {
@@ -766,6 +855,7 @@ async fn handle_lobby_message(
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::NotInRoom,
                     "you are not in a lobby",
                 )
@@ -773,7 +863,7 @@ async fn handle_lobby_message(
                 return LobbyFlow::Continue;
             };
             if let Err(failure) = lobbies.start(active.lobby_id, player.player_id).await {
-                send_error(outbound, metrics, failure.code(), failure.message()).await;
+                send_error(outbound, metrics, codec, failure.code(), failure.message()).await;
             }
         }
         ClientMessage::Join(JoinRequest::QuickJoin) => {
@@ -781,6 +871,7 @@ async fn handle_lobby_message(
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::InvalidMessage,
                     "leave the lobby before quick joining",
                 )
@@ -792,6 +883,8 @@ async fn handle_lobby_message(
                     player.player_id,
                     player.name.clone(),
                     player.color,
+                    codec,
+                    GameKind::Cell,
                     None,
                     player.outbound.clone(),
                 )
@@ -799,7 +892,51 @@ async fn handle_lobby_message(
             {
                 Ok(room) => return LobbyFlow::Room(room, player.player_id),
                 Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), &failure_message(failure)).await;
+                    send_error(
+                        outbound,
+                        metrics,
+                        codec,
+                        failure.code(),
+                        &failure_message(failure),
+                    )
+                    .await;
+                }
+            }
+        }
+        ClientMessage::Join(JoinRequest::QuickJoinGame { game }) => {
+            if membership.is_some() {
+                send_error(
+                    outbound,
+                    metrics,
+                    codec,
+                    ErrorCode::InvalidMessage,
+                    "leave the lobby before quick joining",
+                )
+                .await;
+                return LobbyFlow::Continue;
+            }
+            match manager
+                .quick_join(
+                    player.player_id,
+                    player.name.clone(),
+                    player.color,
+                    codec,
+                    game,
+                    None,
+                    player.outbound.clone(),
+                )
+                .await
+            {
+                Ok(room) => return LobbyFlow::Room(room, player.player_id),
+                Err(failure) => {
+                    send_error(
+                        outbound,
+                        metrics,
+                        codec,
+                        failure.code(),
+                        &failure_message(failure),
+                    )
+                    .await;
                 }
             }
         }
@@ -808,6 +945,7 @@ async fn handle_lobby_message(
                 send_error(
                     outbound,
                     metrics,
+                    codec,
                     ErrorCode::InvalidMessage,
                     "leave the lobby before reconnecting",
                 )
@@ -819,6 +957,8 @@ async fn handle_lobby_message(
                     player.player_id,
                     player.name.clone(),
                     player.color,
+                    codec,
+                    GameKind::Cell,
                     Some(token),
                     player.outbound.clone(),
                 )
@@ -826,7 +966,14 @@ async fn handle_lobby_message(
             {
                 Ok(room) => return LobbyFlow::Room(room, player.player_id),
                 Err(failure) => {
-                    send_error(outbound, metrics, failure.code(), &failure_message(failure)).await;
+                    send_error(
+                        outbound,
+                        metrics,
+                        codec,
+                        failure.code(),
+                        &failure_message(failure),
+                    )
+                    .await;
                 }
             }
         }
@@ -834,6 +981,7 @@ async fn handle_lobby_message(
             send_message(
                 outbound,
                 metrics,
+                codec,
                 &ServerMessage::Pong {
                     client_time_ms,
                     server_time_ms: now_ms(),
@@ -841,10 +989,11 @@ async fn handle_lobby_message(
             )
             .await;
         }
-        ClientMessage::Input { .. } | ClientMessage::Respawn => {
+        ClientMessage::Input { .. } | ClientMessage::Respawn | ClientMessage::Gun(_) => {
             send_error(
                 outbound,
                 metrics,
+                codec,
                 ErrorCode::NotInRoom,
                 "you are not in a room",
             )
@@ -854,6 +1003,7 @@ async fn handle_lobby_message(
             send_error(
                 outbound,
                 metrics,
+                codec,
                 ErrorCode::InvalidMessage,
                 "connection is already initialized",
             )
@@ -867,7 +1017,7 @@ async fn join_lobby<F>(
     _lobbies: &LobbyManager,
     outbound: &mpsc::Sender<Outbound>,
     metrics: &Metrics,
-    _player: &LobbyPlayer,
+    player: &LobbyPlayer,
     membership: &mut Option<LobbyMembership>,
     join: F,
 ) where
@@ -877,6 +1027,7 @@ async fn join_lobby<F>(
         send_error(
             outbound,
             metrics,
+            player.codec,
             ErrorCode::InvalidMessage,
             "leave the current lobby before joining another",
         )
@@ -886,7 +1037,14 @@ async fn join_lobby<F>(
     match join(_lobbies) {
         Ok(joined) => *membership = Some(joined),
         Err(failure) => {
-            send_error(outbound, metrics, failure.code(), failure.message()).await;
+            send_error(
+                outbound,
+                metrics,
+                player.codec,
+                failure.code(),
+                failure.message(),
+            )
+            .await;
         }
     }
 }
@@ -902,6 +1060,7 @@ fn leave_lobby(
         send_error_sync(
             outbound,
             metrics,
+            player.codec,
             ErrorCode::NotInRoom,
             "you are not in a lobby",
         );
@@ -910,11 +1069,17 @@ fn leave_lobby(
     match lobbies.leave(active.lobby_id, player.player_id) {
         Ok(()) => {
             *membership = None;
-            lobbies.send_list(outbound);
+            lobbies.send_list(outbound, player.codec);
             LobbyFlow::Continue
         }
         Err(failure) => {
-            send_error_sync(outbound, metrics, failure.code(), failure.message());
+            send_error_sync(
+                outbound,
+                metrics,
+                player.codec,
+                failure.code(),
+                failure.message(),
+            );
             LobbyFlow::Continue
         }
     }
@@ -931,22 +1096,32 @@ async fn run_connection(
     let mut limiter = RateWindow::new();
 
     loop {
-        let message =
-            match tokio::time::timeout(config.heartbeat_timeout, receive_client_message(stream))
-                .await
-            {
-                Ok(Ok(Some(message))) => message,
-                Ok(Ok(None)) | Err(_) => break,
-                Ok(Err(message)) => {
-                    send_error(outbound, metrics, ErrorCode::InvalidMessage, &message).await;
-                    break;
-                }
-            };
+        let message = match tokio::time::timeout(
+            config.heartbeat_timeout,
+            receive_client_message(stream, session.codec),
+        )
+        .await
+        {
+            Ok(Ok(Some(message))) => message,
+            Ok(Ok(None)) | Err(_) => break,
+            Ok(Err(message)) => {
+                send_error(
+                    outbound,
+                    metrics,
+                    session.codec,
+                    ErrorCode::InvalidMessage,
+                    &message,
+                )
+                .await;
+                break;
+            }
+        };
 
         if !limiter.allow(message_kind(&message), config) {
             send_error(
                 outbound,
                 metrics,
+                session.codec,
                 ErrorCode::RateLimited,
                 "message rate exceeded",
             )
@@ -967,6 +1142,12 @@ async fn run_connection(
                     player_id: session.player_id,
                 });
             }
+            ClientMessage::Gun(request) => {
+                session.room.send(RoomCommand::Gun {
+                    player_id: session.player_id,
+                    request,
+                });
+            }
             ClientMessage::Ping { client_time_ms } => {
                 session.room.send(RoomCommand::Ping {
                     player_id: session.player_id,
@@ -984,6 +1165,7 @@ async fn run_connection(
                 send_error(
                     outbound,
                     metrics,
+                    session.codec,
                     ErrorCode::InvalidMessage,
                     "connection is already initialized",
                 )
@@ -993,6 +1175,7 @@ async fn run_connection(
                 send_error(
                     outbound,
                     metrics,
+                    session.codec,
                     ErrorCode::InvalidMessage,
                     "leave the room before using lobby operations",
                 )
@@ -1002,8 +1185,35 @@ async fn run_connection(
     }
 }
 
+async fn receive_handshake_message(
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+) -> Result<Option<(ClientMessage, CodecId)>, String> {
+    loop {
+        let frame = match stream.next().await {
+            Some(Ok(frame)) => frame,
+            Some(Err(error)) => return Err(error.to_string()),
+            None => return Ok(None),
+        };
+        match frame {
+            Message::Text(text) => {
+                return decode_client(CodecId::Json, FrameKind::Text, text.as_bytes())
+                    .map(|message| Some((message, CodecId::Json)))
+                    .map_err(|error| error.to_string());
+            }
+            Message::Binary(bytes) => {
+                return decode_client(CodecId::Postcard, FrameKind::Binary, &bytes)
+                    .map(|message| Some((message, CodecId::Postcard)))
+                    .map_err(|error| error.to_string());
+            }
+            Message::Close(_) => return Ok(None),
+            Message::Ping(_) | Message::Pong(_) => {}
+        }
+    }
+}
+
 async fn receive_client_message(
     stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    codec: CodecId,
 ) -> Result<Option<ClientMessage>, String> {
     loop {
         let frame = match stream.next().await {
@@ -1013,12 +1223,15 @@ async fn receive_client_message(
         };
         match frame {
             Message::Text(text) => {
-                return JsonCodec
-                    .decode(text.as_bytes())
+                return decode_client(codec, FrameKind::Text, text.as_bytes())
                     .map(Some)
                     .map_err(|error| error.to_string());
             }
-            Message::Binary(_) => return Err("binary frames are not supported by JSON".to_owned()),
+            Message::Binary(bytes) => {
+                return decode_client(codec, FrameKind::Binary, &bytes)
+                    .map(Some)
+                    .map_err(|error| error.to_string());
+            }
             Message::Close(_) => return Ok(None),
             Message::Ping(_) | Message::Pong(_) => {}
         }
@@ -1028,12 +1241,14 @@ async fn receive_client_message(
 async fn send_error(
     outbound: &mpsc::Sender<Outbound>,
     metrics: &Metrics,
+    codec: CodecId,
     code: ErrorCode,
     message: &str,
 ) {
     send_message(
         outbound,
         metrics,
+        codec,
         &ServerMessage::Error {
             code,
             message: message.to_owned(),
@@ -1045,6 +1260,7 @@ async fn send_error(
 fn send_error_sync(
     outbound: &mpsc::Sender<Outbound>,
     metrics: &Metrics,
+    codec: CodecId,
     code: ErrorCode,
     message: &str,
 ) {
@@ -1052,15 +1268,11 @@ fn send_error_sync(
         code,
         message: message.to_owned(),
     };
-    let Ok(bytes) = JsonCodec.encode(&message) else {
+    let Ok(outbound_message) = encode_outbound(codec, &message) else {
         return;
     };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return;
-    };
-    let bytes = text.len();
-    let text: Arc<str> = Arc::from(text);
-    if outbound.try_send(Outbound::Text(text)).is_ok() {
+    let bytes = outbound_message.len();
+    if outbound.try_send(outbound_message).is_ok() {
         metrics.record_outbound(bytes);
         metrics.record_queue_enqueued();
     }
@@ -1069,17 +1281,14 @@ fn send_error_sync(
 async fn send_message(
     outbound: &mpsc::Sender<Outbound>,
     metrics: &Metrics,
+    codec: CodecId,
     message: &ServerMessage,
 ) {
-    let Ok(bytes) = JsonCodec.encode(message) else {
+    let Ok(outbound_message) = encode_outbound(codec, message) else {
         return;
     };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return;
-    };
-    let bytes = text.len();
-    let text: Arc<str> = Arc::from(text);
-    if outbound.try_send(Outbound::Text(text)).is_ok() {
+    let bytes = outbound_message.len();
+    if outbound.try_send(outbound_message).is_ok() {
         metrics.record_outbound(bytes);
         metrics.record_queue_enqueued();
     }
