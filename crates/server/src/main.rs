@@ -22,6 +22,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(max_rooms) = std::env::var("CELLGAME_MAX_ROOMS") {
         config.max_rooms = max_rooms.parse()?;
     }
+    if let Ok(max_connections) = std::env::var("CELLGAME_MAX_CONNECTIONS") {
+        config.max_connections = max_connections.parse()?;
+    }
     if let Ok(max_players) = std::env::var("CELLGAME_MAX_PLAYERS") {
         config.sim.world.max_players = max_players.parse()?;
     }
@@ -55,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Press Ctrl-C to stop.");
 
     tokio::signal::ctrl_c().await?;
+    tracing::info!("shutdown signal received; closing connections");
     handle.shutdown().await;
     Ok(())
 }

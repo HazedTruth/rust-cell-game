@@ -26,6 +26,8 @@ pub enum AppState {
     MainMenu,
     /// Opening the WebSocket connection.
     Connecting,
+    /// Retrying a dropped connection with the saved reconnect token.
+    Reconnecting,
     /// Waiting for the server to place the player in a room.
     QuickJoin,
     /// Browsing public lobbies or entering an invite code.

@@ -6,18 +6,20 @@ pub mod lobby;
 pub mod manager;
 pub mod metrics;
 pub mod pool;
+pub mod registry;
 pub mod room;
 
 use std::io;
 use std::sync::Arc;
 
 use axum::extract::{State, WebSocketUpgrade};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 
 pub use crate::config::ServerConfig;
 use crate::lobby::LobbyManager;
@@ -29,12 +31,14 @@ struct AppState {
     manager: Arc<RoomManager>,
     lobbies: Arc<LobbyManager>,
     metrics: Arc<Metrics>,
+    shutdown: broadcast::Sender<()>,
 }
 
 /// A running HTTP/WebSocket server.
 pub struct ServerHandle {
     local_addr: std::net::SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
+    notify_shutdown: broadcast::Sender<()>,
     task: tokio::task::JoinHandle<()>,
     metrics: Arc<Metrics>,
 }
@@ -55,15 +59,18 @@ impl ServerHandle {
             Arc::clone(&metrics),
             Arc::clone(&manager),
         ));
+        let (notify_shutdown, _) = broadcast::channel(8);
         let state = AppState {
             manager,
             lobbies,
             metrics: Arc::clone(&metrics),
+            shutdown: notify_shutdown.clone(),
         };
 
         let router = Router::new()
             .route("/", get(index))
             .route("/health", get(health))
+            .route("/ready", get(ready))
             .route("/metrics", get(render_metrics))
             .route("/ws", get(ws_handler))
             .with_state(state);
@@ -84,6 +91,7 @@ impl ServerHandle {
         Ok(Self {
             local_addr,
             shutdown: Some(shutdown_tx),
+            notify_shutdown,
             task,
             metrics,
         })
@@ -109,6 +117,7 @@ impl ServerHandle {
 
     /// Gracefully stops the HTTP server.
     pub async fn shutdown(mut self) {
+        let _ = self.notify_shutdown.send(());
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -128,6 +137,20 @@ async fn health() -> impl IntoResponse {
     }))
 }
 
+async fn ready(State(state): State<AppState>) -> impl IntoResponse {
+    let config = state.manager.config();
+    Json(json!({
+        "status": "ready",
+        "protocol_version": protocol::PROTOCOL_VERSION,
+        "content_version": protocol::CONTENT_VERSION,
+        "active_connections": state.metrics.active_connections(),
+        "active_rooms": state.metrics.active_rooms(),
+        "max_connections": config.max_connections,
+        "max_rooms": config.max_rooms,
+        "max_players": config.sim.world.max_players,
+    }))
+}
+
 async fn render_metrics(State(state): State<AppState>) -> impl IntoResponse {
     (
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
@@ -136,10 +159,25 @@ async fn render_metrics(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
-    let max_bytes = state.manager.config().max_client_message_bytes;
+    let config = state.manager.config();
+    if state.metrics.active_connections() >= config.max_connections as u64 {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server connection limit reached",
+        )
+            .into_response();
+    }
+    let max_bytes = config.max_client_message_bytes;
+    let shutdown = state.shutdown.subscribe();
     ws.max_message_size(max_bytes)
         .max_frame_size(max_bytes)
         .on_upgrade(move |socket| {
-            connection::handle_socket(socket, state.manager, state.lobbies, state.metrics)
+            connection::handle_socket(
+                socket,
+                state.manager,
+                state.lobbies,
+                state.metrics,
+                shutdown,
+            )
         })
 }

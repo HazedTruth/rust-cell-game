@@ -1,0 +1,18 @@
+FROM rust:1.100-bookworm AS builder
+WORKDIR /app
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+COPY xtask ./xtask
+RUN cargo build --release -p server --bin gateway
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/gateway /usr/local/bin/cellgame-gateway
+ENV CELLGAME_GATEWAY_BIND=0.0.0.0:3000
+ENV CELLGAME_BACKENDS=ws://server:3000/ws
+EXPOSE 3000
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:3000/ready >/dev/null || exit 1
+ENTRYPOINT ["cellgame-gateway"]

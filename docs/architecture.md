@@ -27,6 +27,8 @@ Browser                          Server process
 
 The client and server share the `cell` simulation crate. The server uses it for the authoritative tick; the client uses the movement step for local prediction.
 
+For multi-host or multi-process deployments, a lightweight gateway sits in front of the server processes. It terminates the public WebSocket connection, selects a backend from a process registry, and forwards frames unchanged. Room ownership remains local to the selected process; the gateway does not decode game messages.
+
 ## Workspace Layout
 
 ```text
@@ -34,7 +36,7 @@ crates/
   protocol/   # ClientMessage, ServerMessage, Codec trait, JSON codec
   cell/       # cell world, entities, rules, tuning, shared movement step
   bot/        # cell bot controllers, difficulty presets, latency simulation
-  server/     # WebSocket server, rooms, worker pool, takeover, matchmaking
+  server/     # WebSocket server, rooms, worker pool, takeover, matchmaking, gateway binary
   client/     # Bevy app, transport, prediction, rendering, menus, lobbies
   swarm/      # headless clients, scenarios, load reporting
 xtask/        # wasm packaging, content checks, benchmark and load wrappers
@@ -66,7 +68,9 @@ xtask -> any crate (build/test orchestration only)
 - Run authoritative room ticks at 30 Hz.
 - Send per-player snapshots with backpressure control.
 - Manage bots, takeover, disconnect grace, and reconnect tokens.
-- Expose metrics and health endpoints.
+- Enforce connection, room, message-size, and rate limits.
+- Notify clients with a close frame and drain player slots during graceful shutdown.
+- Expose health, readiness, and metrics endpoints.
 
 ### Tokio and Worker Threads
 
@@ -88,6 +92,17 @@ The MVP starts with one worker per available CPU core, capped by configuration. 
 4. Ticks continuously while active.
 5. Becomes idle when empty or only bots remain beyond a configured timeout.
 6. Is shut down and removed; metrics are recorded.
+
+### Gateway and Multi-Process Routing
+
+`crates/server/src/registry.rs` models the backend process pool used by the `gateway` binary. The gateway reads `CELLGAME_BACKENDS`, tracks active connection leases, and exposes capacity through `/ready`.
+
+- Connections without client address headers are distributed round robin.
+- Connections behind a proxy are hashed by `X-Forwarded-For` or `X-Real-Ip`, so browser reconnects normally return to the backend process that issued the reconnect token.
+- Full backends are skipped; if every backend is full, the gateway returns `503`.
+- Room creation, lookup, and ownership remain inside each backend's `RoomManager`. There is no global room directory; multi-process mode is intended for a single host, not multi-region matchmaking.
+
+The Compose stack uses nginx for static client files and reverse-proxying `/ws`, the gateway for process routing, and one or more server processes as backends.
 
 ### Input and Output Paths
 
@@ -156,6 +171,7 @@ The `client` crate is a Bevy application that builds natively for development an
 
 - `MainMenu`
 - `Connecting`
+- `Reconnecting`
 - `QuickJoin`
 - `LobbyBrowser`
 - `LobbyRoom`
@@ -164,7 +180,7 @@ The `client` crate is a Bevy application that builds natively for development an
 
 ### Plugins/Modules
 
-- `transport`: non-send WebSocket state, handshake/join, frame handling, input clock, and error states.
+- `transport`: non-send WebSocket state, handshake/join, frame handling, input clock, disconnect detection, and token-based reconnect retries.
 - `netcode`: message-derived world state, input sequencing, local prediction/reconciliation, and remote dead reckoning.
 - `profile`: name and color selection.
 - `render`: world, food, cells, names, camera follow, and mass-based zoom.

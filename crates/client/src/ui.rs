@@ -91,6 +91,14 @@ impl Plugin for UiPlugin {
                     .in_set(ClientSet::Ui),
             )
             .add_systems(OnExit(AppState::Connecting), despawn::<ConnectingRoot>)
+            .add_systems(OnEnter(AppState::Reconnecting), setup_connecting)
+            .add_systems(
+                Update,
+                (update_connecting, cancel_to_menu)
+                    .run_if(in_state(AppState::Reconnecting))
+                    .in_set(ClientSet::Ui),
+            )
+            .add_systems(OnExit(AppState::Reconnecting), despawn::<ConnectingRoot>)
             .add_systems(OnEnter(AppState::QuickJoin), setup_quick_join)
             .add_systems(
                 Update,

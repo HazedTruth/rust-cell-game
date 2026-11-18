@@ -58,6 +58,18 @@ impl Metrics {
         self.active_connections.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// Current number of active WebSocket connections.
+    #[must_use]
+    pub fn active_connections(&self) -> u64 {
+        self.active_connections.load(Ordering::Relaxed)
+    }
+
+    /// Current number of live rooms.
+    #[must_use]
+    pub fn active_rooms(&self) -> u64 {
+        self.active_rooms.load(Ordering::Relaxed)
+    }
+
     /// Records a successful room join.
     pub fn record_join(&self) {
         self.joins_total.fetch_add(1, Ordering::Relaxed);

@@ -163,6 +163,7 @@ pub async fn handle_socket(
     manager: Arc<RoomManager>,
     lobbies: Arc<LobbyManager>,
     metrics: Arc<Metrics>,
+    mut shutdown: tokio::sync::broadcast::Receiver<()>,
 ) {
     metrics.connection_opened();
     let config = manager.config().clone();
@@ -201,6 +202,21 @@ pub async fn handle_socket(
         }
         if !failed {
             let _ = sink.send(Message::Close(None)).await;
+        }
+    });
+
+    let shutdown_outbound = outbound_tx.clone();
+    let shutdown_metrics = Arc::clone(&metrics);
+    let shutdown_task = tokio::spawn(async move {
+        if shutdown.recv().await.is_ok()
+            && shutdown_outbound
+                .try_send(Outbound::Close {
+                    code: 1001,
+                    reason: "server shutting down".to_owned(),
+                })
+                .is_ok()
+        {
+            shutdown_metrics.record_queue_enqueued();
         }
     });
 
@@ -292,6 +308,7 @@ pub async fn handle_socket(
     {
         metrics.record_queue_enqueued();
     }
+    shutdown_task.abort();
     drop(outbound_tx);
     let _ = tokio::time::timeout(Duration::from_millis(500), &mut writer).await;
     writer.abort();

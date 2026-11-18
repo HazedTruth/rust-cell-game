@@ -526,6 +526,11 @@ async fn health_and_metrics_endpoints_report_room_state() {
     assert!(health.starts_with("HTTP/1.1 200"));
     assert!(health.contains("\"status\":\"ok\""));
 
+    let ready = http_get(addr, "/ready").await;
+    assert!(ready.starts_with("HTTP/1.1 200"));
+    assert!(ready.contains("\"status\":\"ready\""));
+    assert!(ready.contains("\"active_rooms\":1"));
+
     let metrics = http_get(addr, "/metrics").await;
     assert!(metrics.starts_with("HTTP/1.1 200"));
     assert!(metrics.contains("cellgame_active_connections 1"));
@@ -884,5 +889,56 @@ async fn lobby_join_attempts_are_rate_limited() {
     assert_eq!(expect_error(&mut ws).await.0, ErrorCode::LobbyNotFound);
     assert_eq!(expect_error(&mut ws).await.0, ErrorCode::LobbyNotFound);
     assert_eq!(expect_error(&mut ws).await.0, ErrorCode::RateLimited);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn graceful_shutdown_closes_connections_with_going_away() {
+    let server = start_server(test_config()).await;
+    let mut client = join(&server, "closer").await;
+
+    server.shutdown().await;
+
+    let frame = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let Some(frame) = client.ws.next().await else {
+                panic!("socket closed without a close frame");
+            };
+            let frame = frame.expect("frame is valid");
+            if let Message::Close(close) = frame {
+                return close;
+            }
+        }
+    })
+    .await
+    .expect("server sends a close frame after shutdown")
+    .expect("close frame has a reason");
+    assert_eq!(u16::from(frame.code), 1001);
+}
+
+#[tokio::test]
+async fn connection_cap_is_enforced() {
+    let mut config = test_config();
+    config.max_connections = 1;
+    let server = start_server(config).await;
+    let client = join(&server, "first").await;
+
+    let error = connect_async(server.ws_url())
+        .await
+        .expect_err("second connection is rejected");
+    assert!(error.to_string().contains("503"));
+
+    drop(client);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if connect_async(server.ws_url()).await.is_ok() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "connection slot was never released"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     server.shutdown().await;
 }

@@ -123,6 +123,16 @@ impl Default for DeathInfo {
     }
 }
 
+const MAX_RECONNECT_ATTEMPTS: u8 = 5;
+const RECONNECT_DELAY_SECS: f32 = 1.0;
+
+/// Tracks automatic reconnect attempts after an unexpected disconnect.
+#[derive(Debug, Default, Resource)]
+pub struct ReconnectState {
+    attempts: u8,
+    retry_at: f32,
+}
+
 /// Non-send WebSocket state.
 #[derive(Default)]
 pub struct Transport {
@@ -152,12 +162,16 @@ impl Plugin for TransportPlugin {
             .init_resource::<ConnectionIntent>()
             .init_resource::<LobbyData>()
             .init_resource::<LobbyHeartbeat>()
+            .init_resource::<ReconnectState>()
             .add_systems(OnEnter(AppState::Connecting), connect_transport)
             .add_systems(OnEnter(AppState::MainMenu), disconnect_transport)
             .add_systems(
                 Update,
                 (
                     poll_transport.in_set(ClientSet::Network),
+                    update_reconnecting
+                        .run_if(in_state(AppState::Reconnecting))
+                        .in_set(ClientSet::Network),
                     lobby_heartbeat.in_set(ClientSet::Network),
                     predict_local.in_set(ClientSet::Simulate),
                 ),
@@ -187,12 +201,14 @@ fn disconnect_transport(
     mut transport: NonSendMut<Transport>,
     mut lobbies: ResMut<LobbyData>,
     mut session: ResMut<Session>,
+    mut reconnect: ResMut<ReconnectState>,
 ) {
     transport.clear();
     transport.reconnect_token = None;
     lobbies.current = None;
     lobbies.entering_code = false;
     session.reconnect_token = None;
+    reconnect.attempts = 0;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,6 +224,7 @@ fn poll_transport(
     state: Res<State<AppState>>,
     intent: Res<ConnectionIntent>,
     profile: Res<PlayerProfile>,
+    mut reconnect: ResMut<ReconnectState>,
     time: Res<Time>,
 ) {
     let Some(receiver) = transport.receiver.as_ref() else {
@@ -253,6 +270,7 @@ fn poll_transport(
                     );
                     if was_welcome {
                         transport.reconnect_token = session.reconnect_token.clone();
+                        reconnect.attempts = 0;
                     } else if was_error {
                         transport.reconnect_token = None;
                         session.reconnect_token = None;
@@ -268,18 +286,45 @@ fn poll_transport(
             }
             WsEvent::Message(_) => {}
             WsEvent::Error(error) => {
-                status.error(format!("Connection error: {error}"));
                 transport.clear();
-                next_state.set(AppState::MainMenu);
+                let current = *state.get();
+                if should_reconnect(current, &transport, &reconnect) {
+                    if matches!(current, AppState::Playing | AppState::Dead) {
+                        reconnect.attempts = 0;
+                    }
+                    reconnect.retry_at = now + RECONNECT_DELAY_SECS;
+                    status.info("Connection lost. Reconnecting ...");
+                    next_state.set(AppState::Reconnecting);
+                } else {
+                    status.error(format!("Connection error: {error}"));
+                    transport.reconnect_token = None;
+                    session.reconnect_token = None;
+                    next_state.set(AppState::MainMenu);
+                }
             }
             WsEvent::Closed => {
-                if *state.get() != AppState::MainMenu {
+                transport.clear();
+                let current = *state.get();
+                if current == AppState::MainMenu {
+                    continue;
+                }
+                if should_reconnect(current, &transport, &reconnect) {
+                    if matches!(current, AppState::Playing | AppState::Dead) {
+                        reconnect.attempts = 0;
+                    }
+                    reconnect.retry_at = now + RECONNECT_DELAY_SECS;
+                    if !status.is_error {
+                        status.info("Connection lost. Reconnecting ...");
+                    }
+                    next_state.set(AppState::Reconnecting);
+                } else {
                     if !status.is_error {
                         status.info("Connection closed.");
                     }
+                    transport.reconnect_token = None;
+                    session.reconnect_token = None;
                     next_state.set(AppState::MainMenu);
                 }
-                transport.clear();
             }
         }
     }
@@ -440,6 +485,45 @@ impl Transport {
     }
 }
 
+fn should_reconnect(state: AppState, transport: &Transport, reconnect: &ReconnectState) -> bool {
+    transport.reconnect_token.is_some()
+        && (matches!(state, AppState::Playing | AppState::Dead)
+            || (state == AppState::Connecting && reconnect.attempts > 0))
+}
+
+fn update_reconnecting(
+    time: Res<Time>,
+    mut transport: NonSendMut<Transport>,
+    mut status: ResMut<ConnectionStatus>,
+    mut reconnect: ResMut<ReconnectState>,
+    mut session: ResMut<Session>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    if transport.reconnect_token.is_none() {
+        next_state.set(AppState::MainMenu);
+        return;
+    }
+    let now = time.elapsed_secs();
+    if now < reconnect.retry_at {
+        let remaining = (reconnect.retry_at - now).ceil().max(1.0) as u32;
+        status.info(format!("Connection lost. Reconnecting in {remaining}s ..."));
+        return;
+    }
+    if reconnect.attempts >= MAX_RECONNECT_ATTEMPTS {
+        status.error("Could not reconnect. Returning to the menu.");
+        transport.reconnect_token = None;
+        session.reconnect_token = None;
+        next_state.set(AppState::MainMenu);
+        return;
+    }
+    reconnect.attempts = reconnect.attempts.saturating_add(1);
+    status.info(format!(
+        "Reconnecting (attempt {} of {MAX_RECONNECT_ATTEMPTS}) ...",
+        reconnect.attempts
+    ));
+    next_state.set(AppState::Connecting);
+}
+
 fn send_client_message(transport: &mut Transport, message: &ClientMessage) {
     let Ok(bytes) = JsonCodec.encode(message) else {
         return;
@@ -589,10 +673,13 @@ fn server_url() -> String {
         .hostname()
         .unwrap_or_else(|_| "127.0.0.1".to_owned());
     let port = location.port().unwrap_or_default();
-    let suffix = if port == "3000" {
-        String::new()
+    // The dev static server on :8000 pairs with the dev game server on :3000.
+    // Everywhere else, assume a same-origin reverse proxy such as nginx.
+    if port == "8000" {
+        format!("{scheme}://{host}:3000/ws")
+    } else if port.is_empty() {
+        format!("{scheme}://{host}/ws")
     } else {
-        ":3000".to_owned()
-    };
-    format!("{scheme}://{host}{suffix}/ws")
+        format!("{scheme}://{host}:{port}/ws")
+    }
 }

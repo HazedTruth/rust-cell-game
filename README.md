@@ -97,6 +97,24 @@ cargo xtask wasm-build
 
 Then refresh the browser tab. Restart the server terminal after server-side changes.
 
+## Docker Compose
+
+Build and start the documented single-host stack:
+
+```bash
+docker compose up --build
+```
+
+Open <http://localhost:8080>. The client uses same-origin `/ws` through nginx, so the WebSocket query parameter is not needed. Prometheus is at <http://localhost:9090> and Grafana at <http://localhost:3001> (`admin` / `admin`).
+
+Run two authoritative backends behind the gateway:
+
+```bash
+docker compose -f compose.yaml -f compose.multi.yaml up --build
+```
+
+See [docs/deployment.md](docs/deployment.md) for endpoints, proxy/TLS notes, shutdown behavior, and operational limits. See [docs/security.md](docs/security.md) before exposing the stack publicly.
+
 ## Run the Native Client
 
 Terminal 1:
@@ -129,6 +147,7 @@ Native rendering needs an X/Wayland display and a usable GPU. In a headless devc
 - `WASD` or arrow keys move.
 - `Enter` respawns after death.
 - `Esc` leaves the room.
+- During a reconnect, `Esc` cancels and returns to the menu.
 
 ## Development Commands
 
@@ -151,6 +170,7 @@ The server binds to `127.0.0.1:3000` by default. Override it with environment va
 | `CELLGAME_BIND` | `127.0.0.1:3000` | HTTP/WebSocket listen address |
 | `CELLGAME_WORKERS` | available CPUs, capped at 8 | Room worker threads |
 | `CELLGAME_MAX_ROOMS` | `32` | Maximum live rooms |
+| `CELLGAME_MAX_CONNECTIONS` | `1024` | Maximum simultaneous WebSocket connections |
 | `CELLGAME_MAX_PLAYERS` | `50` | Per-room player cap |
 | `CELLGAME_BOT_FILL_TARGET` | `8` | Public room population target |
 | `CELLGAME_BOT_FILL_DELAY_MS` | `2000` | Delay before filling with bots |
@@ -161,7 +181,8 @@ The server binds to `127.0.0.1:3000` by default. Override it with environment va
 
 Endpoints:
 
-- `GET /health` returns `ok`.
+- `GET /health` returns liveness and protocol/content versions.
+- `GET /ready` reports readiness, active connections/rooms, and configured caps.
 - `GET /metrics` returns Prometheus text metrics.
 - `GET /ws` upgrades to the JSON WebSocket protocol.
 
@@ -194,6 +215,7 @@ cargo build -p server
 cd scripts
 npm install
 npm run smoke
+npm run reconnect
 ```
 
-The release WASM artifact is about 29.7 MB (7.0 MB gzip). The smoke test covers load, quick join, two-client visibility, and local movement.
+The release WASM artifact is about 29.7 MB (7.0 MB gzip). The smoke test covers load, quick join, two-client visibility, and local movement. The reconnect test kills and restarts the gateway, then verifies the browser returns to `Playing` with a populated world.

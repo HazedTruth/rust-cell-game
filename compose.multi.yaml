@@ -1,0 +1,30 @@
+services:
+  backend-b:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    environment:
+      CELLGAME_BIND: 0.0.0.0:3000
+      CELLGAME_MAX_ROOMS: "64"
+      CELLGAME_MAX_CONNECTIONS: "2048"
+      RUST_LOG: server=info
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  gateway:
+    environment:
+      CELLGAME_BACKENDS: ws://server:3000/ws,ws://backend-b:3000/ws
+    depends_on:
+      backend-b:
+        condition: service_healthy
+
+  prometheus:
+    volumes:
+      - ./deploy/prometheus-multi.yml:/etc/prometheus/prometheus.yml:ro

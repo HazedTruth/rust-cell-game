@@ -1,6 +1,6 @@
 # Phase 7: Scale and Polish
 
-- Status: Not started
+- Status: In progress (core stack complete; Docker-executed load matrix and optional codecs pending)
 - Depends on: Phase 6
 - Unblocks: Phase 8
 
@@ -40,36 +40,24 @@ Make the cell game deployable and stable beyond a single local process, and swit
 
 ## Tasks
 
-- [ ] Implement a room registry interface:
-  - register process and rooms
-  - capacity reporting
-  - room lookup for quick join
-- [ ] Implement a single-host multi-process mode:
-  - process ID
-  - room ownership
-  - client routing or redirect
-- [ ] Implement a reverse proxy configuration:
-  - WebSocket upgrade
-  - TLS termination
-  - static client serving
-- [ ] Build the Compose stack:
-  - server
-  - client static
-  - swarm
-  - Prometheus
-  - Grafana or equivalent
-- [ ] Add health and readiness endpoints.
-- [ ] Add metrics export and dashboards.
-- [ ] Implement client reconnect UX:
-  - detect disconnect
-  - retry with token
-  - return to game or menu
-- [ ] Implement server rate limits and connection caps.
-- [ ] Implement message size caps and validation audit.
-- [ ] Implement graceful shutdown:
-  - stop accepting rooms
-  - notify clients
-  - close connections
+- [x] Implement a room registry interface:
+  - backend process registration and capacity reporting in `crates/server/src/registry.rs`
+  - local room lookup/ownership remains in `RoomManager`
+  - global room lookup is intentionally deferred for this single-host scale-out layer
+- [x] Implement a single-host multi-process mode:
+  - `docker compose -f compose.yaml -f compose.multi.yaml` runs two backends
+  - room ownership is local to each backend process
+  - the gateway routes with round robin or sticky client-address hashing
+- [x] Implement nginx reverse proxy configuration for static files, `/ws`, `/health`, and `/ready`
+  - TLS termination is documented in `docs/deployment.md` because certificates are environment-specific
+- [x] Build the Compose stack:
+  - server, gateway, client static, swarm profile, Prometheus, and Grafana
+- [x] Add `/health` and `/ready` endpoints to servers and the gateway.
+- [x] Add Prometheus export and a provisioned Grafana dashboard.
+- [x] Implement client reconnect UX: detect disconnect, retry with token, return to game or menu.
+- [x] Implement server rate limits and connection caps, with an integration test.
+- [x] Review message size caps and input validation; see `docs/security.md`.
+- [x] Implement graceful shutdown: stop accepting connections, notify clients with close code 1001, and route disconnect through normal room cleanup.
 - [ ] Implement optional AOI:
   - viewport-based entity filtering
   - food chunk initialization
@@ -88,9 +76,9 @@ Make the cell game deployable and stable beyond a single local process, and swit
   - lobby empty/error states
   - loading states
   - responsive layout basics
-- [ ] Write the deployment guide and security checklist.
-- [ ] Run the full load matrix on the Compose stack.
-- [ ] Produce a final cell performance report.
+- [x] Write `docs/deployment.md` and `docs/security.md`.
+- [ ] Run the full load matrix on the Compose stack (blocked locally: Docker is unavailable). The backend+gateway topology was measured in `docs/reports/phase7-scale.md`.
+- [x] Produce `docs/reports/phase7-scale.md` and `docs/reports/phase7-scale.json`.
 
 ## Acceptance Criteria
 
@@ -121,6 +109,12 @@ Make the cell game deployable and stable beyond a single local process, and swit
 - Binary codec can introduce subtle serialization differences.
 - AOI can cause entity pop-in or missing-state bugs.
 - Operational scope can expand indefinitely; keep deployment single-host for this phase.
+
+## Deferred
+
+- Area-of-interest filtering and the binary codec remain optional: the measured JSON snapshot rate and bandwidth still meet the cell-game budgets.
+- Global room lookup, accounts, and multi-region routing are outside this single-host phase.
+- Compose execution requires a Docker-capable host; local backend+gateway measurements are recorded instead.
 
 ## References
 

@@ -83,6 +83,7 @@ At 30 Hz with no interpolation, remote cells update in visible steps. Mitigation
 4. Server sends `WorldInit` with all cells and food.
 5. Client initializes local state and begins sending input.
 6. Snapshots update the world; local prediction begins after the first authoritative local cell state is received.
+7. If the socket drops unexpectedly, the client keeps its reconnect token, waits one second, and retries up to five times before returning to the menu.
 
 If a snapshot or keyframe is missed or rejected by validation, the client requests recovery or waits for the next keyframe. In the MVP, recovery is a full `WorldInit`.
 
@@ -101,6 +102,8 @@ If a snapshot or keyframe is missed or rejected by validation, the client reques
 - Prediction starts from the server's authoritative state; unacknowledged input history is empty.
 - A reconnecting human must present the reconnect token during the grace period.
 - After grace expires, the bot controller takes over the same cell; on reconnect, the human resumes from the bot's current state.
+- The client shows a `Reconnecting` state, retries with the saved token, and returns to the menu if the token is rejected or retries are exhausted.
+- Behind the multi-process gateway, `X-Forwarded-For` hashing normally routes the retry to the same backend process that owns the token.
 - Sequence numbers are per connection/life, and the server must not apply stale inputs from a previous controller.
 
 ## Slow Clients and Backpressure

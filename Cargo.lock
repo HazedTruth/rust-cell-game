@@ -3799,6 +3799,7 @@ dependencies = [
  "futures-util",
  "protocol",
  "rand 0.8.8",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",

@@ -1,0 +1,6 @@
+target
+dist
+.git
+.github
+docs/analysis
+node_modules

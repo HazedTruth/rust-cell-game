@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Cell Game
+    orgId: 1
+    folder: Cell Game
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards

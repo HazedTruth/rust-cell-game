@@ -1,0 +1,160 @@
+{
+  "generated_by": "swarm release binaries through the Phase 7 websocket gateway",
+  "environment": "13th Gen Intel i9-13900K, 32 logical CPUs, 15 GiB RAM, Linux 6.6 WSL2, rustc 1.100.0, release build, localhost",
+  "scenarios": {
+    "gateway_50": {
+      "protocol_version": 3,
+      "scenario": "steady",
+      "server": "ws://127.0.0.1:3190/ws",
+      "clients": 50,
+      "duration_seconds": 10.0,
+      "ramp_seconds": 0.0,
+      "movement_pattern": "orbit",
+      "input_latency_ms": 0,
+      "input_jitter_ms": 0,
+      "connected": 50,
+      "joined": 50,
+      "connection_success_ratio": 1.0,
+      "join_latency_ms": {
+        "p50": 81.3,
+        "p95": 86.48,
+        "p99": 88.76,
+        "max": 88.76
+      },
+      "snapshot_frames_per_second": 29.936115572411822,
+      "snapshot_kib_per_second": 282.19305549204256,
+      "snapshot_bytes_average": 9652.744963683706,
+      "rtt_ms": {
+        "p50": 0.32,
+        "p95": 45.77,
+        "p99": 46.63,
+        "max": 46.79
+      },
+      "rooms": [
+        {
+          "room_id": 1,
+          "clients": 50
+        }
+      ],
+      "expected_rooms": 0,
+      "expected_rooms_met": true,
+      "disconnects": 0,
+      "errors": {},
+      "error_samples": [],
+      "wall_seconds": 10.089541409,
+      "server_metrics": {}
+    },
+    "gateway_200": {
+      "protocol_version": 3,
+      "scenario": "steady",
+      "server": "ws://127.0.0.1:3190/ws",
+      "clients": 200,
+      "duration_seconds": 10.0,
+      "ramp_seconds": 0.0,
+      "movement_pattern": "orbit",
+      "input_latency_ms": 0,
+      "input_jitter_ms": 0,
+      "connected": 200,
+      "joined": 200,
+      "connection_success_ratio": 1.0,
+      "join_latency_ms": {
+        "p50": 138.03,
+        "p95": 1103.84,
+        "p99": 1133.77,
+        "max": 1142.44
+      },
+      "snapshot_frames_per_second": 29.97723731956092,
+      "snapshot_kib_per_second": 281.0186988476383,
+      "snapshot_bytes_average": 9599.38851443821,
+      "rtt_ms": {
+        "p50": 12.97,
+        "p95": 50.09,
+        "p99": 50.8,
+        "max": 97.86
+      },
+      "rooms": [
+        {
+          "room_id": 2,
+          "clients": 50
+        },
+        {
+          "room_id": 3,
+          "clients": 50
+        },
+        {
+          "room_id": 4,
+          "clients": 50
+        },
+        {
+          "room_id": 5,
+          "clients": 50
+        }
+      ],
+      "expected_rooms": 0,
+      "expected_rooms_met": true,
+      "disconnects": 0,
+      "errors": {},
+      "error_samples": [],
+      "wall_seconds": 11.144994994,
+      "server_metrics": {}
+    },
+    "gateway_multi_5x10": {
+      "protocol_version": 3,
+      "scenario": "multi_room",
+      "server": "ws://127.0.0.1:3190/ws",
+      "clients": 50,
+      "duration_seconds": 10.0,
+      "ramp_seconds": 0.0,
+      "movement_pattern": "orbit",
+      "input_latency_ms": 0,
+      "input_jitter_ms": 0,
+      "connected": 50,
+      "joined": 50,
+      "connection_success_ratio": 1.0,
+      "join_latency_ms": {
+        "p50": 79.03,
+        "p95": 84.42,
+        "p99": 85.54,
+        "max": 85.54
+      },
+      "snapshot_frames_per_second": 30.02875134376931,
+      "snapshot_kib_per_second": 58.50824816012151,
+      "snapshot_bytes_average": 1995.1694104788578,
+      "rtt_ms": {
+        "p50": 20.34,
+        "p95": 44.11,
+        "p99": 50.5,
+        "max": 50.74
+      },
+      "rooms": [
+        {
+          "room_id": 1,
+          "clients": 10
+        },
+        {
+          "room_id": 2,
+          "clients": 10
+        },
+        {
+          "room_id": 3,
+          "clients": 10
+        },
+        {
+          "room_id": 4,
+          "clients": 10
+        },
+        {
+          "room_id": 5,
+          "clients": 10
+        }
+      ],
+      "expected_rooms": 5,
+      "expected_rooms_met": true,
+      "disconnects": 0,
+      "errors": {},
+      "error_samples": [],
+      "wall_seconds": 10.086462083,
+      "server_metrics": {}
+    }
+  }
+}

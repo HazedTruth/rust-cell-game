@@ -1,0 +1,84 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "cellgame-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+      "id": 1,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"expr": "cellgame_active_connections", "legendFormat": "connections", "refId": "A"},
+        {"expr": "cellgame_active_rooms", "legendFormat": "rooms", "refId": "B"},
+        {"expr": "cellgame_active_lobbies", "legendFormat": "lobbies", "refId": "C"},
+        {"expr": "cellgame_active_bots", "legendFormat": "bots", "refId": "D"}
+      ],
+      "title": "Population",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "cellgame-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+      "id": 2,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"expr": "rate(cellgame_ticks_total[1m])", "legendFormat": "ticks/s", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, rate(cellgame_tick_nanoseconds_bucket[1m])) / 1000000000", "legendFormat": "tick p95", "refId": "B"}
+      ],
+      "title": "Simulation",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "cellgame-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+      "id": 3,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"expr": "rate(cellgame_outbound_bytes_total[1m])", "legendFormat": "outbound B/s", "refId": "A"}
+      ],
+      "title": "Outbound bandwidth",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "cellgame-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "id": 4,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"expr": "rate(cellgame_snapshots_total[1m])", "legendFormat": "snapshots/s", "refId": "A"},
+        {"expr": "rate(cellgame_snapshots_dropped_total[1m])", "legendFormat": "dropped/s", "refId": "B"}
+      ],
+      "title": "Snapshots",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "cellgame-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "id": 5,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"expr": "cellgame_outbound_queue_depth", "legendFormat": "queued", "refId": "A"}
+      ],
+      "title": "Outbound queue depth",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["cellgame"],
+  "templating": {"list": []},
+  "time": {"from": "now-15m", "to": "now"},
+  "timezone": "browser",
+  "title": "Cell Game",
+  "uid": "cellgame",
+  "version": 1
+}

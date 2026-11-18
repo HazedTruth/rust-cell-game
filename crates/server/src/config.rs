@@ -15,6 +15,8 @@ pub struct ServerConfig {
     pub workers: usize,
     /// Maximum number of live rooms.
     pub max_rooms: usize,
+    /// Maximum number of simultaneous WebSocket connections.
+    pub max_connections: usize,
     /// Simulation tuning shared by all rooms.
     pub sim: SimConfig,
     /// Empty rooms are closed after this long.
@@ -74,6 +76,7 @@ impl Default for ServerConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000),
             workers,
             max_rooms: 32,
+            max_connections: 1_024,
             sim: SimConfig::default(),
             idle_timeout: Duration::from_secs(60),
             keyframe_interval: Duration::from_secs(30),
@@ -110,6 +113,9 @@ impl ServerConfig {
         }
         if self.max_rooms == 0 {
             return Err("max rooms must be positive".to_owned());
+        }
+        if self.max_connections == 0 {
+            return Err("max connections must be positive".to_owned());
         }
         if self.outbound_queue_capacity == 0 {
             return Err("outbound queue capacity must be positive".to_owned());
@@ -169,6 +175,7 @@ impl ServerConfig {
         Self {
             workers: 1,
             max_rooms: 8,
+            max_connections: 64,
             sim: SimConfig {
                 world,
                 ..SimConfig::default()
