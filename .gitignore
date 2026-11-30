@@ -1,4 +1,20 @@
 /target
 /dist
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
 .DS_Store
-node_modules
+Thumbs.db
+
+# Node (if any)
+node_modules/
+npm-debug.log*
+
+# Rust build artifacts
+**/*.rs.bk
+*.pdb
+"

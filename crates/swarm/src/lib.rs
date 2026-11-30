@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, Color, JoinRequest, JsonCodec,
-    PROTOCOL_VERSION, RoomId, ServerMessage, Vec2,
+    BinaryCodec, CONTENT_VERSION, ClientCodec, ClientMessage, CodecId, Color, GameKind,
+    GunRequest, JoinRequest, JsonCodec, PROTOCOL_VERSION, RoomId, ServerMessage, Vec2,
 };
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,6 +140,10 @@ pub struct SwarmConfig {
     pub expected_rooms: usize,
     /// Fetch the server's `/metrics` endpoint after the run.
     pub collect_server_metrics: bool,
+    /// Game type to join.
+    pub game: GameKind,
+    /// Client codec.
+    pub codec: CodecId,
 }
 
 impl Default for SwarmConfig {
@@ -156,6 +160,8 @@ impl Default for SwarmConfig {
             join_timeout: Duration::from_secs(15),
             expected_rooms: 0,
             collect_server_metrics: true,
+            game: GameKind::Cell,
+            codec: CodecId::Json,
         }
     }
 }
@@ -165,10 +171,16 @@ impl Default for SwarmConfig {
 pub struct SwarmReport {
     /// Protocol version used by the clients.
     pub protocol_version: u16,
+    /// Content version used by the clients.
+    pub content_version: u16,
     /// Scenario name.
     pub scenario: String,
     /// WebSocket endpoint.
     pub server: String,
+    /// Game type.
+    pub game: String,
+    /// Client codec.
+    pub codec: String,
     /// Number of clients requested.
     pub clients: usize,
     /// Per-client measurement window.
@@ -353,7 +365,7 @@ async fn connect_and_join(config: &SwarmConfig, index: usize) -> Result<(Ws, Roo
         &ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             content_version: CONTENT_VERSION,
-            codec: CodecId::Json,
+            codec: config.codec,
             name: format!("swarm-{index}"),
             color: Color::new(
                 (37 + index * 53) as u8,
@@ -361,13 +373,18 @@ async fn connect_and_join(config: &SwarmConfig, index: usize) -> Result<(Ws, Roo
                 (173 + index * 17) as u8,
             ),
         },
+        config.codec,
     )
     .await?;
-    send(&mut ws, &ClientMessage::Join(JoinRequest::QuickJoin)).await?;
+    let join = match config.game {
+        GameKind::Cell => ClientMessage::Join(JoinRequest::QuickJoin),
+        _ => ClientMessage::Join(JoinRequest::QuickJoinGame { game: config.game }),
+    };
+    send(&mut ws, &join, config.codec).await?;
 
     let joined = async {
         loop {
-            match next_server_message(&mut ws).await? {
+            match next_server_message(&mut ws, config.codec).await? {
                 ServerMessage::Welcome { room_id, .. } => return Ok(room_id),
                 ServerMessage::Error { code, message } => {
                     return Err(format!("join failed: {code:?}: {message}"));
@@ -415,14 +432,22 @@ async fn play(
                 sequence = sequence.wrapping_add(1);
                 let elapsed = measuring_since.map_or(0.0, |started: Instant| started.elapsed().as_secs_f64());
                 let direction = direction(config.pattern, &mut seed, elapsed);
-                let message = ClientMessage::Input { seq: sequence, move_dir: direction };
+                let message = match config.game {
+                    GameKind::Cell => ClientMessage::Input { seq: sequence, move_dir: direction },
+                    GameKind::GunLvlUp => ClientMessage::Gun(GunRequest::Input {
+                        seq: sequence,
+                        move_dir: direction,
+                        aim: direction.y.atan2(direction.x),
+                        firing: true,
+                    }),
+                };
                 let delay = input_delay(config.latency, &mut seed);
                 if delay.is_zero() {
-                    send_split(&mut sink, &message).await?;
+                    send_split(&mut sink, &message, config.codec).await?;
                 } else {
                     pending_inputs.push_back((Instant::now() + delay, message));
                 }
-                send_due_inputs(&mut sink, &mut pending_inputs).await?;
+                send_due_inputs(&mut sink, &mut pending_inputs, config.codec).await?;
             }
             _ = ping_timer.tick() => {
                 let client_time_ms = (index as u64)
@@ -432,6 +457,7 @@ async fn play(
                 send_split(
                     &mut sink,
                     &ClientMessage::Ping { client_time_ms },
+                    config.codec,
                 )
                 .await?;
             }
@@ -443,38 +469,15 @@ async fn play(
                 match frame {
                     Ok(Message::Text(text)) => {
                         last_received = Instant::now();
-                        match JsonCodec.decode(text.as_bytes()) {
-                            Ok(ServerMessage::Snapshot { .. }) => {
-                                if measuring_since.is_some() {
-                                    outcome.snapshots += 1;
-                                    outcome.snapshot_bytes += text.len() as u64;
-                                }
-                            }
-                            Ok(ServerMessage::Pong { client_time_ms, .. }) => {
-                                if let Some((sent_ms, sent_at)) = last_ping {
-                                    if sent_ms == client_time_ms {
-                                        outcome.rtts.push(sent_at.elapsed().as_secs_f64() * 1_000.0);
-                                        last_ping = None;
-                                    }
-                                }
-                            }
-                            Ok(ServerMessage::Error { code, message }) => {
-                                outcome.errors.push(format!("{code:?}: {message}"));
-                            }
-                            Ok(ServerMessage::RoomClosed { reason }) => {
-                                outcome.errors.push(format!("room closed: {reason}"));
-                                outcome.disconnected = true;
-                                closed = true;
-                                break;
-                            }
-                            Ok(_) => {}
-                            Err(error) => {
-                                outcome.errors.push(format!("protocol decode error: {error}"));
-                            }
-                        }
+                        let decoded = decode_server_message(config.codec, FrameKind::Text, text.as_bytes());
+                        handle_decoded(decoded, config, &mut sink, outcome, &mut measuring_since, &mut last_ping, &mut closed, text.len()).await?;
+                        if closed { break; }
                     }
-                    Ok(Message::Binary(_)) => {
-                        outcome.errors.push("server sent a binary frame".to_owned());
+                    Ok(Message::Binary(bytes)) => {
+                        last_received = Instant::now();
+                        let decoded = decode_server_message(config.codec, FrameKind::Binary, &bytes);
+                        handle_decoded(decoded, config, &mut sink, outcome, &mut measuring_since, &mut last_ping, &mut closed, bytes.len()).await?;
+                        if closed { break; }
                     }
                     Ok(Message::Close(_)) => {
                         outcome.disconnected = true;
@@ -515,7 +518,7 @@ async fn play(
         outcome.measured_seconds = config.duration.as_secs_f64().max(0.001);
     }
     if !closed {
-        let _ = send_split(&mut sink, &ClientMessage::Leave).await;
+        let _ = send_split(&mut sink, &ClientMessage::Leave, config.codec).await;
         let _ = sink.close().await;
     }
     Ok(())
@@ -536,13 +539,14 @@ fn input_delay(latency: LatencyProfile, seed: &mut u64) -> Duration {
 async fn send_due_inputs(
     sink: &mut futures_util::stream::SplitSink<Ws, Message>,
     pending: &mut VecDeque<(Instant, ClientMessage)>,
+    codec: CodecId,
 ) -> Result<(), String> {
     let now = Instant::now();
     while pending.front().is_some_and(|(due, _)| *due <= now) {
         let Some((_, message)) = pending.pop_front() else {
             break;
         };
-        send_split(sink, &message).await?;
+        send_split(sink, &message, codec).await?;
     }
     Ok(())
 }
@@ -563,6 +567,98 @@ fn direction(pattern: MovementPattern, seed: &mut u64, elapsed: f64) -> Vec2 {
     }
 }
 
+use protocol::FrameKind;
+
+fn encode_frame(message: &ClientMessage, codec: CodecId) -> Result<Message, String> {
+    match codec {
+        CodecId::Json => {
+            let bytes = JsonCodec
+                .encode(message)
+                .map_err(|error| format!("encode failed: {error}"))?;
+            let text = String::from_utf8(bytes).map_err(|error| format!("invalid UTF-8: {error}"))?;
+            Ok(Message::Text(text.into()))
+        }
+        CodecId::Postcard => {
+            let bytes = BinaryCodec
+                .encode(message)
+                .map_err(|error| format!("encode failed: {error}"))?;
+            Ok(Message::Binary(bytes.into()))
+        }
+    }
+}
+
+fn decode_server_message(
+    codec: CodecId,
+    frame: FrameKind,
+    bytes: &[u8],
+) -> Result<ServerMessage, String> {
+    let result = match codec {
+        CodecId::Json => {
+            if frame != FrameKind::Text {
+                return Err("server sent a binary frame for JSON codec".to_owned());
+            }
+            JsonCodec.decode(bytes)
+        }
+        CodecId::Postcard => {
+            if frame != FrameKind::Binary {
+                return Err("server sent a text frame for binary codec".to_owned());
+            }
+            BinaryCodec.decode(bytes)
+        }
+    };
+    result.map_err(|error| format!("protocol decode error: {error}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_decoded(
+    decoded: Result<ServerMessage, String>,
+    config: &SwarmConfig,
+    sink: &mut futures_util::stream::SplitSink<Ws, Message>,
+    outcome: &mut ClientOutcome,
+    measuring_since: &mut Option<Instant>,
+    last_ping: &mut Option<(u64, Instant)>,
+    closed: &mut bool,
+    frame_len: usize,
+) -> Result<(), String> {
+    match decoded {
+        Ok(ServerMessage::Snapshot { .. }) | Ok(ServerMessage::GunSnapshot { .. }) => {
+            if measuring_since.is_some() {
+                outcome.snapshots += 1;
+                outcome.snapshot_bytes += frame_len as u64;
+            }
+        }
+        Ok(ServerMessage::GunWorldInit { .. }) | Ok(ServerMessage::GunLeaderboard { .. }) => {
+            // Non-snapshot gun frames keep the client active but are not counted as snapshot rate.
+        }
+        Ok(ServerMessage::Pong { client_time_ms, .. }) => {
+            if let Some((sent_ms, sent_at)) = *last_ping {
+                if sent_ms == client_time_ms {
+                    outcome.rtts.push(sent_at.elapsed().as_secs_f64() * 1_000.0);
+                    *last_ping = None;
+                }
+            }
+        }
+        Ok(ServerMessage::GunDied { .. }) => {
+            if config.game == GameKind::GunLvlUp {
+                let _ = send_split(sink, &ClientMessage::Gun(GunRequest::Respawn), config.codec).await;
+            }
+        }
+        Ok(ServerMessage::Error { code, message }) => {
+            outcome.errors.push(format!("{code:?}: {message}"));
+        }
+        Ok(ServerMessage::RoomClosed { reason }) => {
+            outcome.errors.push(format!("room closed: {reason}"));
+            outcome.disconnected = true;
+            *closed = true;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            outcome.errors.push(error);
+        }
+    }
+    Ok(())
+}
+
 fn unit_f64(seed: &mut u64) -> f64 {
     *seed = seed
         .wrapping_mul(6_364_136_223_846_793_005)
@@ -570,12 +666,9 @@ fn unit_f64(seed: &mut u64) -> f64 {
     ((*seed >> 11) as f64) / ((1_u64 << 53) as f64)
 }
 
-async fn send(ws: &mut Ws, message: &ClientMessage) -> Result<(), String> {
-    let bytes = JsonCodec
-        .encode(message)
-        .map_err(|error| format!("encode failed: {error}"))?;
-    let text = String::from_utf8(bytes).map_err(|error| format!("invalid UTF-8: {error}"))?;
-    ws.send(Message::Text(text.into()))
+async fn send(ws: &mut Ws, message: &ClientMessage, codec: CodecId) -> Result<(), String> {
+    let frame = encode_frame(message, codec)?;
+    ws.send(frame)
         .await
         .map_err(|error| format!("WebSocket send failed: {error}"))
 }
@@ -583,17 +676,15 @@ async fn send(ws: &mut Ws, message: &ClientMessage) -> Result<(), String> {
 async fn send_split(
     sink: &mut futures_util::stream::SplitSink<Ws, Message>,
     message: &ClientMessage,
+    codec: CodecId,
 ) -> Result<(), String> {
-    let bytes = JsonCodec
-        .encode(message)
-        .map_err(|error| format!("encode failed: {error}"))?;
-    let text = String::from_utf8(bytes).map_err(|error| format!("invalid UTF-8: {error}"))?;
-    sink.send(Message::Text(text.into()))
+    let frame = encode_frame(message, codec)?;
+    sink.send(frame)
         .await
         .map_err(|error| format!("WebSocket send failed: {error}"))
 }
 
-async fn next_server_message(ws: &mut Ws) -> Result<ServerMessage, String> {
+async fn next_server_message(ws: &mut Ws, codec: CodecId) -> Result<ServerMessage, String> {
     loop {
         let frame = ws
             .next()
@@ -602,11 +693,11 @@ async fn next_server_message(ws: &mut Ws) -> Result<ServerMessage, String> {
             .map_err(|error| format!("WebSocket receive failed: {error}"))?;
         match frame {
             Message::Text(text) => {
-                return JsonCodec
-                    .decode(text.as_bytes())
-                    .map_err(|error| format!("protocol decode error: {error}"));
+                return decode_server_message(codec, FrameKind::Text, text.as_bytes());
             }
-            Message::Binary(_) => return Err("server sent a binary frame".to_owned()),
+            Message::Binary(bytes) => {
+                return decode_server_message(codec, FrameKind::Binary, &bytes);
+            }
             Message::Close(frame) => return Err(format!("server closed: {frame:?}")),
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
         }
@@ -684,8 +775,14 @@ fn aggregate(
 
     SwarmReport {
         protocol_version: PROTOCOL_VERSION,
+        content_version: CONTENT_VERSION,
         scenario: config.scenario.label().to_owned(),
         server: config.server_url.clone(),
+        game: config.game.label().to_ascii_lowercase(),
+        codec: match config.codec {
+            CodecId::Json => "json".to_owned(),
+            CodecId::Postcard => "binary".to_owned(),
+        },
         clients: attempted,
         duration_seconds: config.duration.as_secs_f64(),
         ramp_seconds: config.ramp.as_secs_f64(),

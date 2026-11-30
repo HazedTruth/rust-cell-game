@@ -2,7 +2,7 @@
 
 A multiplayer browser cell game written in Rust. The server is authoritative, the client is Rust/WASM, and bots keep rooms populated.
 
-See [docs/plan.md](docs/plan.md) for the roadmap and [docs/architecture.md](docs/architecture.md) for the system design.
+See [docs/plan.md](docs/plan.md) for the roadmap, [docs/architecture.md](docs/architecture.md) for the system design, and [docs/cookbook.md](docs/cookbook.md) for scenario-by-scenario commands and onboarding.
 
 ## Layout
 

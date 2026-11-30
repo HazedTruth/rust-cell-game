@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
+use protocol::{CodecId, GameKind};
 use swarm::{MovementPattern, ScenarioKind, SwarmConfig, run};
 
 #[tokio::main]
@@ -49,8 +50,10 @@ async fn main() -> ExitCode {
         eprintln!("wrote {path}");
     }
     eprintln!(
-        "scenario={} joined={}/{} rooms={} disconnects={} errors={} wall={:.2}s",
+        "scenario={} game={} codec={} joined={}/{} rooms={} disconnects={} errors={} wall={:.2}s",
         output.scenario,
+        output.game,
+        output.codec,
         output.joined,
         output.clients,
         output.rooms.len(),
@@ -126,6 +129,22 @@ fn parse_args() -> Result<Option<SwarmConfig>, String> {
                     .parse()
                     .map_err(|_| format!("invalid room count: {value}"))?;
             }
+            "--game" => {
+                let value = args.next().ok_or("--game needs a value")?;
+                config.game = match value.trim().to_ascii_lowercase().as_str() {
+                    "cell" => GameKind::Cell,
+                    "gun" | "gunlvlup" | "gun-lvl-up" => GameKind::GunLvlUp,
+                    other => return Err(format!("unknown game {other:?}; expected cell or gun")),
+                };
+            }
+            "--codec" => {
+                let value = args.next().ok_or("--codec needs a value")?;
+                config.codec = match value.trim().to_ascii_lowercase().as_str() {
+                    "json" => CodecId::Json,
+                    "binary" | "postcard" => CodecId::Postcard,
+                    other => return Err(format!("unknown codec {other:?}; expected json or binary")),
+                };
+            }
             "--no-server-metrics" => {
                 config.collect_server_metrics = false;
             }
@@ -142,6 +161,9 @@ fn parse_args() -> Result<Option<SwarmConfig>, String> {
     }
     if config.scenario != ScenarioKind::Ramp {
         config.ramp = Duration::ZERO;
+    }
+    if config.game == GameKind::GunLvlUp {
+        config.codec = CodecId::Postcard;
     }
     Ok(Some(config))
 }
@@ -161,6 +183,8 @@ fn print_help() {
     println!("      --input-latency-ms <n>  Base client input delay");
     println!("      --jitter-ms <n>         Maximum random input delay");
     println!("      --expected-rooms <n>    Required room count (multi-room default: 5)");
+    println!("      --game <name>           cell or gun (default: cell)");
+    println!("      --codec <name>          json or binary (default: json)");
     println!("      --no-server-metrics     Skip the /metrics fetch");
     println!();
     println!("Set CELLGAME_REPORT=<path> to write the JSON report.");
